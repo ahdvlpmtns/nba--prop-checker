@@ -7932,6 +7932,29 @@ def nbap_scan(props, directory, direction, reduced, prepare=None, progress=None)
             "captured": len(props), "matched": len(matched), "generated": pd.Timestamp.now(tz="UTC").isoformat()}
 
 
+def nbap_sort_candidates(results, order="Score: high to low"):
+    """Sort presentation only; retain every exact quote and its original gates."""
+    import math
+
+    def numeric(row, key):
+        try:
+            value = float(row.get(key))
+            return value if math.isfinite(value) else float("-inf")
+        except (TypeError, ValueError):
+            return float("-inf")
+
+    def sort_key(row):
+        eligibility = 0
+        if order == "Entry-ready first":
+            label = scanner_decision_dimensions(row)["entry_eligibility"]
+            eligibility = {"ELIGIBLE":0, "AWAITING PAYOUT":1, "BLOCKED":2}.get(label, 3)
+        return (eligibility, -numeric(row, "score"), -numeric(row, "probability"), -numeric(row, "confidence"),
+                str(row.get("player", "")).casefold(), str(row.get("projection_id", "")),
+                str(row.get("side", "")), numeric(row, "line"))
+
+    return sorted(results, key=sort_key)
+
+
 def render_nbap_scanner():
     render_workspace_heading("NBA", "Edge board", "Full-game points · Standard and reduced-payout lines")
     a, b = st.columns(2)
@@ -7958,13 +7981,16 @@ def render_nbap_scanner():
         return
     if scan["filters"] != filters:
         st.info("Filters changed. Run a fresh scan to apply them.")
-    show_pass = st.checkbox("Show passes for audit", key="nbap_show_pass")
-    ranked = sorted(scan["results"], key=lambda r: ({"PLAY": 0, "WATCH": 1, "PAYOUT CHECK": 2, "PASS": 3}[r["action"]], -r["score"], -r["probability"]))
+    sort_col, audit_col = st.columns([2, 1])
+    order = sort_col.selectbox("Sort results", ["Score: high to low", "Entry-ready first"], key="nbap_scan_sort")
+    show_pass = audit_col.checkbox("Show passes for audit", key="nbap_show_pass")
+    ranked = nbap_sort_candidates(scan["results"], order)
     visible = [r for r in ranked if pd.Timestamp(r["snapshot"]["game"]["kickoff"]) > pd.Timestamp.now(tz="UTC") and (show_pass or r["action"] != "PASS")]
     st.caption(f"{scan['captured']} quotes · {scan['matched']} verified quote matches · {len(scan['results'])} side evaluations · {len(visible)} displayed")
     if not visible:
         st.info("No current candidates passed the evidence and event checks. Open the debugger for every exclusion, including preseason and unsupported markets.")
-    _selected, _inspector = render_research_board([research_board_item(r, "NBA") for r in visible], "nba")
+    board_items = [research_board_item(r, "NBA") for r in visible]
+    _selected, _inspector = render_research_board(board_items, "nba")
     for index, result in enumerate(visible):
         if index != _selected:
             continue
@@ -7976,9 +8002,11 @@ def render_nbap_scanner():
                 st.button("Open analyzer", icon=":material/arrow_forward:", key=f"nbap_open_{index}", on_click=nbap_open_result, args=(result,), use_container_width=True)
                 nbap_render_result(result, f"nbap_scan_{index}")
     with st.expander("Scanner coverage and debugger - copy report"):
-        report = "\n".join(["PROPIQ NBA SCANNER DEBUGGER", scan["version"], scan["generated"], f"Filters: {scan['filters']}",
+        report = "\n".join(["PROPIQ NBA SCANNER DEBUGGER", scan["version"], scan["generated"], f"Filters: {scan['filters']}", f"Display order: {order}",
                             f"Quotes: {scan['captured']} | Matches: {scan['matched']} | Side evaluations: {len(scan['results'])} | Displayed: {len(visible)}",
                             "Sides and alternate lines from the same player/game are correlated evaluations, not independent outcomes.",
+                            "", "DISPLAYED ORDER", "Rank | Player | Score | Action | Exact prop",
+                            *[f"{i + 1} | {r['player']} | {int(round(r['score']))} | {r['action']} | Points {r['side']} {r['line']:g}" for i, r in enumerate(board_items)],
                             "", "COVERAGE / EXCLUSIONS", *scan["warnings"], *scan["audit"], "", "CANDIDATE MODEL DETAILS", *[nbap_debug(r) for r in scan["results"]]])
         st.code(report, language=None)
         st.download_button("Download scanner debugger", report, "nba-scanner-debug.txt", key="nbap_scan_debug_download")
@@ -8272,7 +8300,7 @@ if st.session_state.get("cfb_active_model") != CFB_MODEL_VERSION:
     for _cfb_result_key in ("cfb_scan", "cfb_result", "cfb_handoff"):
         st.session_state.pop(_cfb_result_key, None)
     st.session_state.cfb_active_model = CFB_MODEL_VERSION
-for _nbap_key in ("nbap_player", "nbap_line", "nbap_side", "nbap_game", "nbap_market", "nbap_scan_side", "nbap_scan_reduced", "nbap_show_pass"):
+for _nbap_key in ("nbap_player", "nbap_line", "nbap_side", "nbap_game", "nbap_market", "nbap_scan_side", "nbap_scan_reduced", "nbap_show_pass", "nbap_scan_sort"):
     if _nbap_key in st.session_state:
         st.session_state[_nbap_key] = st.session_state[_nbap_key]
 if st.session_state.get("nbap_active_model") != NBA_POINTS_MODEL_VERSION:
