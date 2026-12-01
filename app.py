@@ -4898,7 +4898,7 @@ def nfl_parse_board(payload, now):
         for venue, other in [("home", "away"), ("away", "home")]:
             own = teams[venue]
             spread = nfl_number((((odds.get("pointSpread") or {}).get(venue) or {}).get("close") or {}).get("line"))
-            games.append({"game_id": str(event["id"]), "kickoff": kickoff.isoformat(), "season": int(year), "team": nfl_team(own.get("abbreviation")), "team_id": str(own["id"]), "opponent": nfl_team(teams[other].get("abbreviation")), "venue": venue, "spread": spread, "total": nfl_number(odds.get("overUnder")), "stadium": venue_data.get("fullName", "Unknown"), "indoor": venue_data.get("indoor"), "address": venue_data.get("address") or {}, "weather": comp.get("weather") or {}, "game_name": event.get("shortName", "")})
+            games.append({"game_id": str(event["id"]), "kickoff": kickoff.isoformat(), "season": int(year), "team": nfl_team(own.get("abbreviation")), "team_id": str(own["id"]), "opponent": nfl_team(teams[other].get("abbreviation")), "opponent_id": str(teams[other]["id"]), "neutral_site": comp.get("neutralSite"), "team_logo": own.get("logo", ""), "venue": venue, "spread": spread, "total": nfl_number(odds.get("overUnder")), "stadium": venue_data.get("fullName", "Unknown"), "indoor": venue_data.get("indoor"), "address": venue_data.get("address") or {}, "weather": comp.get("weather") or {}, "game_name": event.get("shortName", "")})
     return sorted(games, key=lambda g: g["kickoff"])
 
 
@@ -5061,6 +5061,573 @@ def nfl_weather(game):
         return {"wind_mph": nfl_number(hourly["wind_speed_10m"][index]), "weather_note": f"Open-Meteo city forecast: {city}, {dates[index].isoformat()} (not stadium gusts)"}
     except Exception:
         return {"weather_note": "Wind forecast unavailable"}
+
+
+NFLG_VERSION = "nfl-game-winner-v1-beta"
+NFLG_SOURCE = "https://raw.githubusercontent.com/nflverse/nfldata/master/data/games.csv"
+NFLG_FEATURES = ("elo_difference", "scoring_for_difference", "scoring_defense_difference", "rest_difference", "home_site")
+NFLG_TEAMS = frozenset("ARI ATL BAL BUF CAR CHI CIN CLE DAL DEN DET GB HOU IND JAX KC LAC LAR LV MIA MIN NE NO NYG NYJ PHI PIT SEA SF TB TEN WAS".split())
+
+
+def nflg_history_frame(frame):
+    """Validate identities and timestamps before constructing any team features."""
+    required = {"game_id", "season", "game_type", "gameday", "gametime", "home_team", "away_team", "home_score", "away_score", "location", "espn"}
+    if not required.issubset(frame.columns):
+        raise ValueError("NFL game history schema is incomplete")
+    work = frame.loc[frame.game_type.isin(["REG", "POST"])].copy()
+    dates = pd.to_datetime(work.gameday.astype(str) + " " + work.gametime.fillna(""), format="%Y-%m-%d %H:%M", errors="coerce")
+    work["kickoff"] = dates.dt.tz_localize("America/New_York", ambiguous="NaT", nonexistent="NaT").dt.tz_convert("UTC")
+    for name in ("home_team", "away_team"):
+        work[name] = work[name].map(nfl_team)
+    for name in ("season", "home_score", "away_score"):
+        work[name] = pd.to_numeric(work[name], errors="coerce")
+    valid = (work.kickoff.notna() & work.season.notna() & (work.season % 1 == 0)
+             & work.home_team.isin(NFLG_TEAMS) & work.away_team.isin(NFLG_TEAMS)
+             & (work.home_team != work.away_team) & work.location.isin(["Home", "Neutral"])
+             & work.game_id.notna())
+    work = work.loc[valid].copy()
+    if work.game_id.duplicated().any():
+        raise ValueError("Duplicate historical NFL game identities; forecast withheld")
+    work["season"] = work.season.astype(int)
+    work["neutral"] = work.location.eq("Neutral")
+    work["espn"] = work.espn.fillna("").astype(str).str.replace(r"\.0$", "", regex=True)
+    final = (work.home_score.notna() & work.away_score.notna()
+             & work.home_score.between(0, 100) & work.away_score.between(0, 100)
+             & (work.home_score % 1 == 0) & (work.away_score % 1 == 0))
+    work["completed"] = final
+    return work.sort_values(["kickoff", "game_id"]).reset_index(drop=True)
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def nflg_history():
+    import io
+    import hashlib
+    response = requests.get(NFLG_SOURCE, timeout=25)
+    response.raise_for_status()
+    raw = pd.read_csv(io.StringIO(response.text), dtype={"espn": str})
+    return {"games": nflg_history_frame(raw), "hash": hashlib.sha256(response.content).hexdigest(),
+            "loaded_at": pd.Timestamp.now(tz="UTC").isoformat(), "source": NFLG_SOURCE}
+
+
+def nflg_features(games, target=None, as_of=None):
+    """Rolling pregame state. Results enter only 24h after kickoff, never at kickoff."""
+    import heapq
+    import numpy as np
+    now = pd.Timestamp(as_of) if as_of is not None else pd.Timestamp.now(tz="UTC")
+    if now.tzinfo is None:
+        raise ValueError("Feature cutoff must be timezone-aware")
+    rows = games.loc[(games.season >= 2010) & (games.kickoff < now)].to_dict("records")
+    if target is not None:
+        rows.append({**target, "game_id": "__target__", "completed": False})
+    rows.sort(key=lambda row: (pd.Timestamp(row["kickoff"]), str(row["game_id"])))
+    pending, rating, logs, output = [], {}, {}, []
+    league_sum, league_games, last_season = 0.0, 0, None
+
+    def apply_result(row):
+        nonlocal league_sum, league_games
+        home, away = row["home_team"], row["away_team"]
+        rh, ra = rating.get(home, 1500.0), rating.get(away, 1500.0)
+        expected = 1 / (1 + 10 ** (-(rh - ra + (0 if row["neutral"] else 50)) / 400))
+        outcome = 1.0 if row["home_score"] > row["away_score"] else 0.0 if row["home_score"] < row["away_score"] else .5
+        delta = 20 * (outcome - expected)
+        rating.update({home: rh + delta, away: ra - delta})
+        for team, pf, pa in ((home, row["home_score"], row["away_score"]), (away, row["away_score"], row["home_score"])):
+            logs.setdefault(team, []).append({"for": pf, "against": pa, "season": row["season"], "kickoff": pd.Timestamp(row["kickoff"])})
+            logs[team] = logs[team][-12:]
+        league_sum += row["home_score"] + row["away_score"]
+        league_games += 2
+
+    for index, row in enumerate(rows):
+        kickoff = pd.Timestamp(row["kickoff"])
+        # A live forecast uses information available now, not tomorrow's cutoff.
+        cutoff = min(now, kickoff - pd.Timedelta(hours=1))
+        while pending and pending[0][0] <= cutoff:
+            _, _, prior = heapq.heappop(pending)
+            apply_result(prior)
+        season = int(row["season"])
+        if last_season is not None and season > last_season:
+            rating = {team: 1500 + (value - 1500) * (2 / 3) ** (season - last_season) for team, value in rating.items()}
+        last_season = season
+        baseline = league_sum / league_games if league_games else 22.0
+
+        def profile(team):
+            history = logs.get(team, [])
+            weights = np.array([.88 ** i * (1 if r["season"] == season else .4) for i, r in enumerate(reversed(history))])
+            total = float(weights.sum())
+            pf = (sum(w * r["for"] for w, r in zip(weights, reversed(history))) + 4 * baseline) / (total + 4)
+            pa = (sum(w * r["against"] for w, r in zip(weights, reversed(history))) + 4 * baseline) / (total + 4)
+            rest = (kickoff.tz_convert("America/New_York").date() - history[-1]["kickoff"].tz_convert("America/New_York").date()).days if history else 7
+            return {"elo": rating.get(team, 1500.0), "for": pf, "against": pa, "rest": min(14, max(3, rest)), "sample": len(history)}
+
+        home, away = profile(row["home_team"]), profile(row["away_team"])
+        output.append({**row, "origin": cutoff, "home_profile": home, "away_profile": away,
+                       "elo_difference": home["elo"] - away["elo"],
+                       "scoring_for_difference": home["for"] - away["for"],
+                       "scoring_defense_difference": away["against"] - home["against"],
+                       "rest_difference": home["rest"] - away["rest"], "home_site": 0.0 if row["neutral"] else 1.0})
+        if row.get("completed"):
+            heapq.heappush(pending, (kickoff + pd.Timedelta(hours=24), index, row))
+    return pd.DataFrame(output)
+
+
+def nflg_metrics(outcomes, probabilities):
+    import numpy as np
+    y, p = np.asarray(outcomes, dtype=float), np.asarray(probabilities, dtype=float)
+    if not len(y):
+        return {"n": 0}
+    clipped = np.clip(p, 1e-15, 1 - 1e-15)
+    return {"n": len(y), "brier": float(np.mean((y - p) ** 2)), "log_loss": float(-np.mean(y * np.log(clipped) + (1 - y) * np.log1p(-clipped))),
+            "accuracy": float(np.mean((p >= .5) == y)), "predicted_home": float(p.mean()), "actual_home": float(y.mean())}
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def nflg_fit(games, season, source_hash):
+    """Season-locked model: fit, temperature calibration and test use disjoint seasons."""
+    import numpy as np
+    import sklearn
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+    lock = pd.Timestamp(f"{season}-07-01", tz="UTC")
+    work = nflg_features(games, as_of=lock)
+    work = work.loc[work.completed & (work.season >= 2012) & (work.season < season)].copy()
+    ties = int(work.home_score.eq(work.away_score).sum())
+    work = work.loc[work.home_score != work.away_score].copy()
+    work["outcome"] = (work.home_score > work.away_score).astype(int)
+    train, cal, test = work.loc[work.season <= season - 3], work.loc[work.season == season - 2], work.loc[work.season == season - 1]
+    for label, part, minimum in (("training", train, 500), ("calibration", cal, 100), ("holdout", test, 100)):
+        if len(part) < minimum or part.outcome.nunique() != 2:
+            raise ValueError(f"Insufficient {label} history; forecast withheld")
+    model = make_pipeline(StandardScaler(with_mean=False), LogisticRegression(C=1.0, solver="liblinear", fit_intercept=False, max_iter=1000, random_state=0))
+    model.fit(train[list(NFLG_FEATURES)], train.outcome)
+    logits = model.decision_function(cal[list(NFLG_FEATURES)]).reshape(-1, 1)
+    temperature = LogisticRegression(C=1.0, solver="liblinear", fit_intercept=False, max_iter=1000, random_state=0).fit(logits, cal.outcome)
+    slope = float(temperature.coef_[0, 0])
+    if not np.isfinite(slope) or slope <= 0:
+        raise ValueError("Calibration did not preserve ranking; forecast withheld")
+    p = temperature.predict_proba(model.decision_function(test[list(NFLG_FEATURES)]).reshape(-1, 1))[:, 1]
+    if not np.isfinite(p).all() or not np.isfinite(model.steps[-1][1].coef_).all():
+        raise ValueError("Non-finite model fit; forecast withheld")
+    test = test.assign(home_probability=p)
+    # All comparators are evaluated on exactly the same holdout games.
+    constant = np.full(len(test), float(train.outcome.mean()))
+    elo = 1 / (1 + 10 ** (-(test.elo_difference.to_numpy() + 50 * test.home_site.to_numpy()) / 400))
+    market = []
+    for row in test.to_dict("records"):
+        try:
+            quote = nflg_price(.5, row.get("home_moneyline"), row.get("away_moneyline"))
+            market.append(quote["home_no_vig"])
+        except ValueError:
+            market.append(None)
+    test["market_home"] = market
+    compared = test.loc[test.market_home.notna()]
+    return {"model": model, "temperature": temperature, "slope": slope, "season": season, "hash": source_hash,
+            "sklearn": sklearn.__version__, "train_n": len(train), "cal_n": len(cal), "train_end": season - 3,
+            "holdout_season": season - 1, "holdout": test,
+            "metrics": nflg_metrics(test.outcome, p), "constant": nflg_metrics(test.outcome, constant),
+            "elo": nflg_metrics(test.outcome, elo), "market": nflg_metrics(compared.outcome, compared.market_home),
+            "market_model": nflg_metrics(compared.outcome, compared.home_probability), "ties_excluded": ties}
+
+
+def nflg_price(home_probability, home_odds=None, away_odds=None):
+    """Two-way American odds; a tie must void the entry for these calculations."""
+    p = nfl_number(home_probability)
+    if p is None or not 0 < p < 1:
+        raise ValueError("Win probability must be strictly between zero and one")
+
+    def convert(value, chance):
+        if value is None or str(value).strip() == "":
+            return None
+        odds = nfl_number(value)
+        if odds is None or abs(odds) < 100 or odds % 1:
+            raise ValueError("Use whole American odds such as -150 or +130; leave unknown prices blank")
+        decimal = 1 + (odds / 100 if odds > 0 else 100 / abs(odds))
+        return {"american": int(odds), "decimal": decimal, "break_even": 1 / decimal,
+                "expected_net_per_unit": chance * decimal - 1}
+
+    home, away = convert(home_odds, p), convert(away_odds, 1 - p)
+    total = home["break_even"] + away["break_even"] if home and away else None
+    return {"home": home, "away": away, "home_no_vig": home["break_even"] / total if total else None,
+            "away_no_vig": away["break_even"] / total if total else None,
+            "implied_total": total, "manual_unverified": True, "tie_rule": "Two-way market; tie voids"}
+
+
+def nflg_matchups(schedule):
+    grouped, output = {}, []
+    for row in schedule.get("games", []):
+        grouped.setdefault(row["game_id"], []).append(row)
+    for event_id, rows in grouped.items():
+        home, away = [r for r in rows if r["venue"] == "home"], [r for r in rows if r["venue"] == "away"]
+        if len(home) != 1 or len(away) != 1:
+            continue
+        h, a = home[0], away[0]
+        if h["team_id"] == a["team_id"] or h["opponent"] != a["team"] or a["opponent"] != h["team"] or h["kickoff"] != a["kickoff"] or h["season"] != a["season"]:
+            continue
+        output.append({"event_id": event_id, "home": h, "away": a, "kickoff": h["kickoff"], "season": h["season"]})
+    return sorted(output, key=lambda r: (r["kickoff"], r["event_id"]))
+
+
+def nflg_forecast(history, fit, game, as_of=None):
+    import math
+    now = pd.Timestamp(as_of) if as_of is not None else pd.Timestamp.now(tz="UTC")
+    kickoff = pd.Timestamp(game["kickoff"])
+    if now.tzinfo is None or kickoff.tzinfo is None or kickoff <= now:
+        raise ValueError("Game Winner is pregame only; select a future verified game")
+    if fit["season"] != game["season"] or now < pd.Timestamp(f"{game['season']}-07-01", tz="UTC"):
+        raise ValueError("Season-locked model does not match this scheduled game")
+    h, a = game["home"], game["away"]
+    if h["team"] not in NFLG_TEAMS or a["team"] not in NFLG_TEAMS:
+        raise ValueError("Team mapping is not verified")
+    records = history["games"]
+    matched = records.loc[records.espn == str(game["event_id"])]
+    neutral = h.get("neutral_site")
+    if len(matched) == 1:
+        prior = matched.iloc[0]
+        if prior.home_team != h["team"] or prior.away_team != a["team"] or abs(prior.kickoff - kickoff) > pd.Timedelta(minutes=15):
+            raise ValueError("ESPN and nflverse game identity/kickoff disagree; forecast withheld")
+        if neutral is not None and bool(neutral) != bool(prior.neutral):
+            raise ValueError("Sources disagree on neutral-site status; forecast withheld")
+        neutral = bool(prior.neutral)
+    elif len(matched) > 1:
+        raise ValueError("Ambiguous cross-source game identity")
+    if not isinstance(neutral, bool):
+        raise ValueError("Home/neutral venue is unverified; forecast withheld")
+    target = {"kickoff": kickoff, "season": game["season"], "home_team": h["team"], "away_team": a["team"], "neutral": neutral}
+    work = nflg_features(records, target=target, as_of=now)
+    selected = work.loc[work.game_id == "__target__"]
+    feature_row = selected[list(NFLG_FEATURES)]
+    raw = float(fit["model"].predict_proba(feature_row)[0, 1])
+    logit = float(fit["model"].decision_function(feature_row)[0])
+    p = float(fit["temperature"].predict_proba([[logit]])[0, 1])
+    if not math.isfinite(p) or not 0 < p < 1:
+        raise ValueError("Non-finite or saturated forecast; withheld")
+    scaler, classifier = fit["model"].steps[0][1], fit["model"].steps[1][1]
+    contributions = scaler.transform(feature_row)[0] * classifier.coef_[0] * fit["slope"]
+    if not math.isclose(sum(contributions), math.log(p / (1 - p)), abs_tol=1e-7):
+        raise ValueError("Model contribution audit failed")
+    profiles = selected.iloc[0]
+    if min(profiles.home_profile["sample"], profiles.away_profile["sample"]) < 4:
+        raise ValueError("Not enough recent team history; forecast withheld")
+    latest = records.loc[records.completed & (records.kickoff + pd.Timedelta(hours=24) <= now)]
+    if latest.empty or (now - latest.kickoff.max()).days > 14:
+        raise ValueError("Completed-game source is stale; forecast withheld")
+    side = "Home" if p >= .5 else "Away"
+    return {"version": NFLG_VERSION, "game": game, "home_probability": p, "raw_home_probability": raw,
+            "winner_side": side, "winner": h["team"] if side == "Home" else a["team"],
+            "probability": max(p, 1 - p), "created_at": now.isoformat(), "source_hash": history["hash"],
+            "source_loaded_at": history["loaded_at"], "history_latest": latest.kickoff.max().isoformat(),
+            "features": [{"Signal": name, "Value": float(feature_row.iloc[0][name]), "Log-odds contribution": float(value)} for name, value in zip(NFLG_FEATURES, contributions)],
+            "home_profile": profiles.home_profile, "away_profile": profiles.away_profile, "neutral": neutral}
+
+
+def nflg_context(game):
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        h = pool.submit(nfl_team_context, game["home"]["team_id"])
+        a = pool.submit(nfl_team_context, game["away"]["team_id"])
+        weather = pool.submit(nfl_weather, game["home"]) if game["home"].get("indoor") is False else None
+        out = {"home": h.result(), "away": a.result(), "weather": weather.result() if weather else {"weather_note": "Indoor venue" if game["home"].get("indoor") is True else "Roof status unavailable"}}
+    warnings = []
+    for side in ("home", "away"):
+        team, ctx = game[side]["team"], out[side]
+        if not ctx.get("starter_id"):
+            warnings.append(f"{team}: depth-chart QB unavailable")
+        if not ctx.get("availability_loaded"):
+            warnings.append(f"{team}: roster/injury coverage unavailable")
+        for injury in ctx.get("injuries", []):
+            if injury.get("position") == "QB":
+                warnings.append(f"{team}: {injury.get('name')} - {injury.get('status')} (reported QB status)")
+    return {**out, "warnings": warnings, "checked_at": pd.Timestamp.now(tz="UTC").isoformat()}
+
+
+def nflg_debug(result, fit):
+    game, price = result["game"], result["price"]
+    h, a = game["home"]["team"], game["away"]["team"]
+    lines = ["PROPIQ NFL GAME WINNER DEBUGGER", f"Model: {NFLG_VERSION} | research-only beta; no PLAY approval",
+             f"Event: {game['event_id']} | {a} @ {h} | {game['kickoff']} | neutral: {result['neutral']}",
+             f"Snapshot UTC: {result['created_at']}", f"Estimated winner: {result['winner']} | win chance {result['probability']:.1%}",
+             f"Home chance: {result['home_probability']:.2%} | Away: {1-result['home_probability']:.2%}",
+             "Chance is conditional on a non-tied final. Two-way moneyline tie-void rules must be verified.",
+             "", "SOURCE + MODEL", f"History: {NFLG_SOURCE}", f"Loaded: {result['source_loaded_at']} | latest eligible result: {result['history_latest']}",
+             f"SHA256: {result['source_hash']} | sklearn {fit['sklearn']}",
+             f"Training: 2012-{fit['train_end']} ({fit['train_n']} games); calibration: {fit['season']-2} ({fit['cal_n']}); untouched holdout: {fit['holdout_season']}",
+             f"Temperature slope: {fit['slope']:.4f} | raw home chance {result['raw_home_probability']:.2%}",
+             "Rolling features see only results at least 24h after kickoff; this is a conservative availability proxy, not an archived pregame dataset.",
+             "Elo K20, home update +50, offseason carry 2/3; scoring L12, recency .88, prior-season .4, four-game league prior; rest capped 3-14 days.",
+             "No historical moneylines, observed weather, or eventual starting-QB identities enter the fitted model.",
+             "", "EXECUTED FEATURES | VALUE | CALIBRATED LOG-ODDS CONTRIBUTION"]
+    lines += [f"{r['Signal']} | {r['Value']:.4f} | {r['Log-odds contribution']:+.4f}" for r in result["features"]]
+    lines += ["", "CONTEXT (NOT NUMERICALLY INJURY- OR WEATHER-ADJUSTED)"]
+    for side, team in (("home", h), ("away", a)):
+        ctx = result["context"][side]
+        lines.append(f"{team}: depth-chart QB {ctx.get('starter_name', 'Unavailable')} (not confirmed gameday starter); injury coverage {ctx.get('availability_loaded', False)}")
+        lines += [f"  {r.get('name')} | {r.get('position')} | {r.get('status')}" for r in ctx.get("injuries", [])]
+    lines += [str(result["context"]["weather"].get("weather_note", "Unavailable")), *result["context"]["warnings"],
+              "No injury designation is not medical clearance. Coaching/roster changes, QB upgrades and specific matchups are not modeled.",
+              f"Context accessed: {result['context'].get('checked_at', 'Unavailable')} | ESPN context may be cached up to 10 minutes",
+              "", "MANUAL PRICE CHECK", f"Book: {result.get('book') or 'Unspecified'} | comparison UTC: {result['created_at']} | not independently verified"]
+    for side, team in (("home", h), ("away", a)):
+        q = price[side]
+        lines.append(f"{team}: " + (f"{q['american']:+d} | break-even {q['break_even']:.1%} | modeled net per non-tied settled unit {q['expected_net_per_unit']:+.3f}" if q else "price unavailable"))
+    if price["home_no_vig"] is not None:
+        lines.append(f"Two-sided no-vig market: {h} {price['home_no_vig']:.1%} / {a} {price['away_no_vig']:.1%}")
+    lines += ["Positive modeled return is a research discrepancy, not proof of an edge. Verify exact market, price, tie/OT rules and team news.",
+              "", "HISTORICAL HOLDOUT (not prospective validation)", str(fit["metrics"]),
+              f"Constant training-rate baseline: {fit['constant']}", f"Fixed Elo baseline: {fit['elo']}",
+              f"Historical price subset: {fit['market']}; same-subset model: {fit['market_model']}",
+              "Historical odds have no verified capture time; benchmark only, no historical ROI claim."]
+    return "\n".join(lines)
+
+
+def nflg_capture(result):
+    import uuid
+    game = result["game"]
+    if pd.Timestamp(game["kickoff"]) <= pd.Timestamp.now(tz="UTC"):
+        return False
+    side = result["winner_side"].lower()
+    own, other = game[side], game["away" if side == "home" else "home"]
+    frozen = {key: value for key, value in result.items() if key not in ("price", "context")}
+    frozen["context"] = result["context"]
+    row = {"sport": "NFL", "stat": "Game Winner", "model_version": NFLG_VERSION, "player": own["team"], "player_id": own["team_id"],
+           "player_team": own["team"], "opp": other["team"], "line": 0, "side": result["winner_side"],
+           "adj": result["probability"] * 100, "entry_action": "WATCH", "tier": "Research only",
+           "entry_blockers": ["Game Winner beta: research only"], "model_flags": result["context"]["warnings"],
+           "game_id": game["event_id"], "game_date": pd.Timestamp(game["kickoff"]).tz_convert("America/New_York").date().isoformat(),
+           "game_datetime": game["kickoff"], "line_verification_required": True, "slate_source": "manual_moneyline",
+           "nfl_game_snapshot": frozen, "nfl_game_price": result["price"]}
+    save_model_prediction_batch([row], str(uuid.uuid4()), st.session_state.get("session_id", ""), "game_winner_analyzer")
+    return True
+
+
+def nflg_settlement(row):
+    """Verify exact ESPN event, team identities, and final scores before grading."""
+    snapshot = (row.get("signal_snapshot") or {}).get("nfl_game_snapshot") or {}
+    game = snapshot.get("game") or {}
+    try:
+        if str(game.get("event_id")) != str(row.get("event_id")) or row.get("side") not in ("Home", "Away"):
+            return None
+        own = game[row["side"].lower()]
+        if str(own["team_id"]) != str(row.get("player_id")):
+            return None
+        kickoff = pd.Timestamp(game["kickoff"])
+        captured = pd.to_datetime(row.get("created_at"), utc=True, errors="coerce")
+        if kickoff.tzinfo is None or pd.isna(captured) or captured >= kickoff or kickoff >= pd.Timestamp.now(tz="UTC"):
+            return None
+        payload = nfl_json(f"{NFL_ESPN}/summary?event={game['event_id']}")
+        header = payload.get("header") or {}
+        if str(header.get("id")) != str(game["event_id"]):
+            return None
+        if nfl_number((header.get("season") or {}).get("type")) not in (2, 3):
+            return None
+        competitions = header.get("competitions") or []
+        if len(competitions) != 1:
+            return None
+        comp = competitions[0]
+        if not (comp.get("status", {}).get("type", {}).get("completed") is True):
+            return None
+        official = pd.to_datetime(comp.get("date"), utc=True, errors="coerce")
+        if pd.isna(official) or abs(official - kickoff) > pd.Timedelta(minutes=15):
+            return None
+        competitors = comp.get("competitors") or []
+        if len(competitors) != 2:
+            return None
+        sides = {r.get("homeAway"): r for r in competitors}
+        scores = {}
+        for side in ("home", "away"):
+            team = sides.get(side, {})
+            if str(team.get("team", {}).get("id")) != str(game[side]["team_id"]):
+                return None
+            score = nfl_number(team.get("score"))
+            if score is None or not 0 <= score <= 100 or score % 1:
+                return None
+            scores[side] = int(score)
+        margin = scores["home"] - scores["away"]
+        hit = margin > 0 if row["side"] == "Home" else margin < 0
+        result = "Push" if margin == 0 else "Hit" if hit else "Miss"
+        return {"actual": margin, "result": result, "audit": {"event_id": game["event_id"], "scores": scores,
+                "source": "ESPN final summary", "checked_at": pd.Timestamp.now(tz="UTC").isoformat()}}
+    except Exception:
+        return None
+
+
+def nflg_forward_rows(predictions):
+    """One game, one forecast, even if a later pregame snapshot changed the winner."""
+    selected = {}
+    for row in predictions or []:
+        if row.get("market") != "Game Winner" or row.get("sport") != "NFL":
+            continue
+        snapshot = (row.get("signal_snapshot") or {}).get("nfl_game_snapshot") or {}
+        game = snapshot.get("game") or {}
+        captured = pd.to_datetime(row.get("created_at"), utc=True, errors="coerce")
+        kickoff = pd.to_datetime(game.get("kickoff"), utc=True, errors="coerce")
+        if not game.get("event_id") or str(game["event_id"]) != str(row.get("event_id")) or pd.isna(captured) or pd.isna(kickoff) or captured >= kickoff:
+            continue
+        if row.get("side") not in ("Home", "Away") or not 0 < nfl_number(row.get("probability"), -1) < 100:
+            continue
+        key = (row.get("model_version"), str(game["event_id"]))
+        if key not in selected or captured > pd.to_datetime(selected[key]["created_at"], utc=True):
+            selected[key] = row
+    return list(selected.values())
+
+
+def render_nflg_results(predictions):
+    rows = nflg_forward_rows(predictions)
+    if not rows:
+        return
+    with st.expander("NFL Game Winner: forward results", expanded=True):
+        versions = sorted({row["model_version"] for row in rows}, reverse=True)
+        version = st.selectbox("Game Winner model", versions, key="nflg_results_version")
+        rows = [row for row in rows if row["model_version"] == version]
+        settled = [row for row in rows if row.get("result") in ("Hit", "Miss")]
+        pushes = sum(row.get("result") == "Push" for row in rows)
+        report = ["PROPIQ NFL GAME WINNER FORWARD REPORT", f"Model: {version}",
+                  "Unit: latest valid pregame forecast per exact event, including winner changes",
+                  f"Captured games: {len(rows)} | graded: {len(settled)} | ties/void: {pushes}"]
+        if settled:
+            metrics = nflg_metrics([int(row["result"] == "Hit") for row in settled], [row["probability"] / 100 for row in settled])
+            report += [f"Winner hit rate: {sum(row['result']=='Hit' for row in settled)/len(settled):.1%}",
+                       f"Mean selected-team chance: {metrics['predicted_home']:.1%} | Brier: {metrics['brier']:.3f}"]
+        st.code("\n".join(report), language=None)
+        st.download_button("Download Game Winner results", "\n".join(report), "nfl-game-winner-results.txt", key="nflg_results_download")
+        table = pd.DataFrame([{ "Event": row.get("event_id"), "Team": row.get("player"), "Chance": row.get("probability"),
+                                "Pregame UTC": row.get("created_at"), "Kickoff UTC": row.get("game_datetime"),
+                                "Result": row.get("result", "Pending")} for row in rows])
+        st.dataframe(table, hide_index=True, use_container_width=True)
+        st.download_button("Download Game Winner decisions", table.to_csv(index=False), "nfl-game-winner-decisions.csv", key="nflg_decisions_download")
+        st.caption("Separate from player props. Small samples do not establish calibration or profitability. Historical model training is not repeated using these outcomes.")
+
+
+def render_nflg_backtest(fit):
+    with st.expander("Historical backtest"):
+        m = fit["metrics"]
+        st.write(f"Untouched {fit['holdout_season']} season: {m['n']} non-tied games. Winner accuracy {m['accuracy']:.1%}; Brier {m['brier']:.3f}; log loss {m['log_loss']:.3f}.")
+        st.write(f"Same-game Brier baselines: constant training home-win rate {fit['constant']['brier']:.3f}; fixed Elo {fit['elo']['brier']:.3f}.")
+        if fit["market"]["n"]:
+            st.write(f"Historical two-sided price subset ({fit['market']['n']} games): no-vig market Brier {fit['market']['brier']:.3f}; model on identical subset {fit['market_model']['brier']:.3f}.")
+        st.caption("Retrospective chronological replay, not prospective validation. Earlier-season fit and calibration are frozen before the holdout. Outcomes enter features 24 hours after kickoff; corrected historical data may differ from data available then. Historical odds have no verified timestamp. No ROI or market-beating claim.")
+        table = fit["holdout"][["game_id", "kickoff", "home_team", "away_team", "home_score", "away_score", "home_probability", "market_home"]]
+        st.dataframe(table, hide_index=True, use_container_width=True)
+        st.download_button("Download backtest games", table.to_csv(index=False), "nfl-game-winner-backtest.csv", key="nflg_backtest_download")
+
+
+def render_nflg_analyzer():
+    st.subheader("NFL Game Winner")
+    st.caption("Team-strength baseline / Moneyline research / Beta")
+    try:
+        schedule = nfl_schedule(pd.Timestamp.now(tz="America/New_York").date().isoformat())
+        if not nfl_render_schedule_status(schedule, "nflg_schedule"):
+            return
+        games = nflg_matchups(schedule)
+    except Exception as err:
+        st.error(f"NFL schedule unavailable: {err}")
+        return
+    if not games:
+        st.info("No verified upcoming NFL matchups in the schedule window.")
+        return
+    by_id = {g["event_id"]: g for g in games}
+    if st.session_state.get("nflg_game") not in by_id:
+        st.session_state.nflg_game = games[0]["event_id"]
+    selected = st.selectbox("Matchup", list(by_id), format_func=lambda key: f"{by_id[key]['away']['team']} @ {by_id[key]['home']['team']} / {pd.Timestamp(by_id[key]['kickoff']).tz_convert('America/New_York').strftime('%a %b %d, %I:%M %p ET')}", key="nflg_game")
+    game = by_id[selected]
+    st.session_state.setdefault("nflg_quotes", {})
+    if st.session_state.get("nflg_quote_event") != selected:
+        saved = st.session_state.nflg_quotes.get(selected, {})
+        for name in ("home_odds", "away_odds", "book"):
+            st.session_state[f"nflg_{name}"] = saved.get(name, "")
+        st.session_state.nflg_quote_event = selected
+        st.session_state.nflg_tie_rule = False
+    a, b = st.columns(2)
+    home_odds = a.text_input(f"{game['home']['team']} moneyline", placeholder="-150", key="nflg_home_odds")
+    away_odds = b.text_input(f"{game['away']['team']} moneyline", placeholder="+130", key="nflg_away_odds")
+    book = st.text_input("Sportsbook (optional)", key="nflg_book")
+    st.session_state.nflg_quotes[selected] = {"home_odds": home_odds, "away_odds": away_odds, "book": book}
+    tie_rule = st.checkbox("This is a full-game, two-way moneyline including overtime; a tie voids", key="nflg_tie_rule")
+    request_key = (selected, game["kickoff"], home_odds, away_odds, book, tie_rule, NFLG_VERSION)
+    if st.button("Analyze matchup", icon=":material/query_stats:", type="primary", use_container_width=True, key="nflg_analyze"):
+        st.session_state.pop("nflg_result", None)
+        try:
+            if (home_odds.strip() or away_odds.strip()) and not tie_rule:
+                raise ValueError("Confirm the exact two-way market and tie/OT rules before comparing prices")
+            nflg_price(.5, home_odds, away_odds)
+            with st.spinner("Loading team history and testing the season-locked model..."):
+                history = nflg_history()
+                fit = nflg_fit(history["games"], game["season"], history["hash"])
+                result = nflg_forecast(history, fit, game)
+                result.update(price=nflg_price(result["home_probability"], home_odds, away_odds), book=book, context=nflg_context(game))
+                captured = nflg_capture(result)
+                st.session_state.nflg_result = (request_key, result, fit, captured)
+        except ImportError:
+            st.error("Game Winner needs scikit-learn. Add scikit-learn>=1.6,<1.7 to your deployment requirements; other analyzers are unchanged.")
+        except Exception as err:
+            st.error(f"Game Winner could not complete: {err}")
+    saved = st.session_state.get("nflg_result")
+    if not saved or saved[0] != request_key:
+        return
+    _, result, fit, captured = saved
+    if pd.Timestamp(game["kickoff"]) <= pd.Timestamp.now(tz="UTC"):
+        st.warning("Kickoff has passed. This saved forecast and manual price check are no longer current.")
+        return
+    if (pd.Timestamp.now(tz="UTC") - pd.Timestamp(result["created_at"])).total_seconds() > 900:
+        st.warning("This forecast and manually entered prices are over 15 minutes old. Recheck prices and refresh the analysis.")
+    st.divider()
+    st.caption("ESTIMATED WINNER / TEAM-STRENGTH BASELINE")
+    left, right = st.columns([1, 3])
+    winner = game[result["winner_side"].lower()]
+    if winner.get("team_logo"):
+        left.image(winner["team_logo"], width=64)
+    right.subheader(f"{result['winner']} / {result['probability']:.0%} win chance")
+    a, b = st.columns(2)
+    a.metric(game["home"]["team"], f"{result['home_probability']:.1%}")
+    b.metric(game["away"]["team"], f"{1-result['home_probability']:.1%}")
+    st.caption("Conditional on a non-tied final. Price calculations apply only to a full-game, two-way moneyline that voids on a tie.")
+    st.warning("Research-only beta. This baseline does not numerically account for current QB changes, injuries or weather. Win chance is not a guarantee or an approval to enter.")
+    for warning in result["context"]["warnings"]:
+        st.warning(warning)
+    st.subheader("Price check")
+    price_rows = []
+    for side in ("home", "away"):
+        quote = result["price"][side]
+        if quote:
+            chance = result["home_probability"] if side == "home" else 1 - result["home_probability"]
+            price_rows.append({"Team": game[side]["team"], "Manual odds": f"{quote['american']:+d}", "Break-even": f"{quote['break_even']:.1%}", "Model chance": f"{chance:.1%}", "Modeled net / settled unit": f"{quote['expected_net_per_unit']:+.3f}"})
+    if price_rows:
+        st.dataframe(pd.DataFrame(price_rows), hide_index=True, use_container_width=True)
+        if result["price"]["home_no_vig"] is not None:
+            st.write(f"Two-sided no-vig market estimate: {game['home']['team']} {result['price']['home_no_vig']:.1%} / {game['away']['team']} {result['price']['away_no_vig']:.1%}.")
+        st.caption("Manual prices are not independently verified. Return is conditional on a non-tied final; a tie must refund the stake. Positive modeled return is a discrepancy to investigate, not a proven edge.")
+    else:
+        st.write("No prices entered. A likely winner is not necessarily good value at the offered odds.")
+    with st.expander("Team evidence and current context"):
+        st.dataframe(pd.DataFrame(result["features"]), hide_index=True, use_container_width=True)
+        for side in ("home", "away"):
+            ctx = result["context"][side]
+            st.write(f"{game[side]['team']}: depth-chart QB {ctx.get('starter_name', 'Unavailable')} (not a confirmed gameday starter).")
+            if ctx.get("injuries"):
+                st.dataframe(pd.DataFrame(ctx["injuries"])[["name", "position", "status"]], hide_index=True, use_container_width=True)
+        st.write(result["context"]["weather"].get("weather_note", "Weather unavailable"))
+        st.caption("Scoring profiles cover all team scoring phases, not EPA or player-specific matchups. Unlisted does not mean medically cleared. These reports do not modify the baseline probability.")
+    with st.expander("Copyable Game Winner debugger"):
+        report = nflg_debug(result, fit)
+        st.code(report, language=None)
+        st.download_button("Download Game Winner debugger", report, "nfl-game-winner-debug.txt", key="nflg_debug_download")
+    render_nflg_backtest(fit)
+    if captured:
+        st.caption("Pregame forecast recorded for Game Winner forward results in Results. Durable capture requires a healthy Supabase model_predictions table; otherwise only this session retains it.")
+
+
+def render_nfl_workspace():
+    if st.session_state.get("nfl_jump"):
+        st.session_state.nfl_mode = "Quarterback Props"
+    mode = st.radio("NFL research", ["Game Winner", "Quarterback Props"], horizontal=True, key="nfl_mode", label_visibility="collapsed")
+    if mode == "Game Winner":
+        with st.container(key="nflg_workspace"):
+            st.markdown("""<style>
+            .st-key-nflg_workspace [data-testid="stAlert"] p,
+            .st-key-nflg_workspace [data-testid="stAlert"] li { color: #edf3f8 !important; }
+            </style>""", unsafe_allow_html=True)
+            render_nflg_analyzer()
+    else:
+        render_nfl_analyzer()
 
 
 def nfl_prepare(player, game, data, role=None):
@@ -6216,6 +6783,657 @@ def nbap_season(value):
     return year, f"{year - 1}-{str(year)[-2:]}"
 
 
+NBAG_VERSION = "nba-game-winner-v1-beta"
+NBAG_FEATURES = ("elo_difference", "scoring_for_difference", "scoring_defense_difference", "rest_difference", "back_to_back_difference", "congestion_difference", "home_site")
+
+
+def nbag_stamp(value):
+    try:
+        stamp = pd.Timestamp(value)
+        return stamp.tz_convert("UTC") if pd.notna(stamp) and stamp.tzinfo is not None else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def nbag_exhibition(event):
+    notes = [str(event.get("name", ""))]
+    for comp in event.get("competitions", []):
+        notes.extend(str(n.get("headline", "")) for n in comp.get("notes", []) if isinstance(n, dict))
+    title = " ".join(notes).lower()
+    return "championship" in title and ("nba cup" in title or "in-season tournament" in title)
+
+
+def nbag_event(event, season):
+    """Parse one identifiable regular-season team game, not a player box score."""
+    if not isinstance(event, dict) or nbag_exhibition(event):
+        return None
+    phase = nfl_number((event.get("seasonType") or {}).get("type") or (event.get("season") or {}).get("type"))
+    if phase != 2 or nfl_number((event.get("season") or {}).get("year")) != season:
+        return None
+    comps = event.get("competitions") or []
+    if len(comps) != 1 or not event.get("id"):
+        return None
+    comp = comps[0]
+    if str(comp.get("id", event["id"])) != str(event["id"]) or event.get("timeValid") is False or comp.get("timeValid") is False:
+        return None
+    status = (comp.get("status") or event.get("status") or {}).get("type", {})
+    if any(word in str(status.get("name", "")).lower() for word in ("cancel", "postpon", "suspend", "delay")):
+        return None
+    kickoff = nbag_stamp(event.get("date"))
+    if kickoff is None or not isinstance(comp.get("neutralSite"), bool):
+        return None
+    if len(comp.get("competitors", [])) != 2:
+        return None
+    sides = {r.get("homeAway"): r for r in comp["competitors"]}
+    teams, scores = {}, {}
+    for side in ("home", "away"):
+        own = sides.get(side, {})
+        tid = str((own.get("team") or {}).get("id", ""))
+        if tid not in NBAP_TEAM_LABELS or str(own.get("id", tid)) != tid:
+            return None
+        teams[side] = tid
+        score = own.get("score")
+        raw_score = score.get("value") if isinstance(score, dict) else score
+        scores[side] = None if isinstance(raw_score, bool) else nfl_number(raw_score)
+    if teams["home"] == teams["away"]:
+        return None
+    completed = status.get("completed") is True
+    if completed and (any(value is None or not 0 <= value <= 300 or value % 1 for value in scores.values()) or scores["home"] == scores["away"]):
+        return None
+    return {"game_id": str(event["id"]), "kickoff": kickoff, "season": int(season), "neutral": comp["neutralSite"],
+            "home_team": teams["home"], "away_team": teams["away"], "home_score": scores["home"] if completed else None,
+            "away_score": scores["away"] if completed else None, "completed": completed}
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def nbag_team_schedule(team_id, season, freshness_bucket):
+    url = f"{NBAP_ESPN}/teams/{team_id}/schedule?season={season}&seasontype=2"
+    payload = nbap_json(url)
+    requested = payload.get("requestedSeason") or {}
+    if (str(payload.get("team", {}).get("id")) != str(team_id) or requested.get("year") != season
+            or requested.get("type") != 2 or payload.get("status") != "success" or not isinstance(payload.get("events"), list)):
+        raise ValueError(f"Team {team_id}, {season}: schedule identity/season unverified")
+    rows, excluded, unplayed = [], 0, 0
+    for event in payload["events"]:
+        if nbag_exhibition(event):
+            excluded += 1
+            continue
+        comp = (event.get("competitions") or [{}])[0]
+        status = (comp.get("status") or event.get("status") or {}).get("type", {})
+        if status.get("completed") is not True and any(word in str(status.get("name", "")).lower() for word in ("postpon", "cancel", "suspend", "delay")):
+            unplayed += 1
+            continue
+        row = nbag_event(event, season)
+        if row is None or str(team_id) not in (row["home_team"], row["away_team"]):
+            raise ValueError(f"Team {team_id}, {season}: unverified game metadata; history withheld")
+        rows.append(row)
+    if len({row["game_id"] for row in rows}) != len(rows):
+        raise ValueError("Duplicate team-schedule events")
+    return {"rows": rows, "team_id": str(team_id), "source": url, "cup_finals_excluded": excluded, "unplayed_excluded": unplayed}
+
+
+def nbag_merge_season(batches, season, closed):
+    if len(batches) != 30 or {batch["team_id"] for batch in batches} != set(NBAP_TEAM_LABELS):
+        raise ValueError(f"{season}: all 30 team schedules are required")
+    grouped = {}
+    expected = 72 if season == 2021 else 82
+    for batch in batches:
+        if closed and (len(batch["rows"]) != expected or not all(row["completed"] for row in batch["rows"])):
+            raise ValueError(f"{season}, team {batch['team_id']}: expected {expected} completed regular-season games; history withheld")
+        for row in batch["rows"]:
+            grouped.setdefault(row["game_id"], []).append((batch["team_id"], row))
+    rows, unsettled = [], 0
+    for eid, copies in grouped.items():
+        first = copies[0][1]
+        if len(copies) != 2 or {tid for tid, _ in copies} != {first["home_team"], first["away_team"]}:
+            raise ValueError(f"{season}, event {eid}: both team schedules must corroborate the event")
+        second = copies[1][1]
+        if any(first[k] != second[k] for k in ("game_id", "season", "kickoff", "home_team", "away_team", "neutral")):
+            raise ValueError(f"{season}, event {eid}: conflicting team/game/venue identities")
+        if first["completed"] and second["completed"]:
+            if first["home_score"] != second["home_score"] or first["away_score"] != second["away_score"]:
+                raise ValueError(f"{season}, event {eid}: conflicting final scores")
+            rows.append(first)
+        else:
+            unsettled += int(first["completed"] != second["completed"])
+            rows.append({**first, "completed": False, "home_score": None, "away_score": None})
+    return pd.DataFrame(rows), {"season": season, "teams": 30, "games": len(rows), "final": sum(row["completed"] for row in rows),
+                               "cup_finals_excluded": sum(b["cup_finals_excluded"] for b in batches) // 2,
+                               "unplayed_listings_excluded": sum(b.get("unplayed_excluded", 0) for b in batches),
+                               "one_sided_finals_withheld": unsettled}
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def nbag_history(season, freshness_bucket, _on_update=None):
+    import concurrent.futures
+    import threading
+    import hashlib
+    start = season - 6
+    if start < 2021:
+        raise ValueError("This beta requires six prior seasons starting no earlier than 2020-21")
+    frames, audit, sources = [], [], []
+    for year in range(start, season + 1):
+        if _on_update:
+            _on_update(f"Checking {year-1}-{str(year)[-2:]} team schedules ({year-start+1}/7 seasons)")
+        stop = threading.Event()
+        def fetch(tid):
+            if stop.is_set():
+                return None, f"Team {tid}: request withheld after access/rate limit"
+            try:
+                return nbag_team_schedule(str(tid), year, freshness_bucket if year == season else "closed-v1"), ""
+            except Exception as err:
+                if getattr(getattr(err, "response", None), "status_code", None) in (403, 429):
+                    stop.set()
+                return None, f"Team {tid}: {type(err).__name__}: {str(err)[:180]}"
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            batches = list(pool.map(fetch, range(1, 31)))
+        errors = [error for _, error in batches if error]
+        if errors:
+            raise ValueError(f"{year} source coverage incomplete ({30-len(errors)}/30): " + " | ".join(errors[:3]))
+        frame, coverage = nbag_merge_season([batch for batch, _ in batches], year, year < season)
+        frames.append(frame)
+        audit.append(coverage)
+        sources += [batch["source"] for batch, _ in batches]
+    games = pd.concat(frames, ignore_index=True).sort_values(["kickoff", "game_id"]).reset_index(drop=True)
+    if games.game_id.duplicated().any():
+        raise ValueError("Conflicting NBA event identities across seasons")
+    fingerprint = hashlib.sha256(games.to_json(orient="records", date_format="iso").encode()).hexdigest()
+    return {"games": games, "hash": fingerprint, "loaded_at": pd.Timestamp.now(tz="UTC").isoformat(), "audit": audit, "sources": sources}
+
+
+def nbag_features(games, target=None, as_of=None):
+    import heapq
+    from bisect import bisect_left
+    import numpy as np
+    now = pd.Timestamp(as_of) if as_of is not None else pd.Timestamp.now(tz="UTC")
+    if now.tzinfo is None:
+        raise ValueError("NBA cutoff must be timezone-aware")
+    rows = games.loc[games.kickoff < now].to_dict("records")
+    if target is not None:
+        rows.append({**target, "game_id": "__target__", "completed": False})
+    rows.sort(key=lambda row: (pd.Timestamp(row["kickoff"]), str(row["game_id"])))
+    calendar = {}
+    for scheduled in games.sort_values("kickoff")[["kickoff", "home_team", "away_team"]].to_dict("records"):
+        for tid in (scheduled["home_team"], scheduled["away_team"]):
+            calendar.setdefault(tid, []).append(pd.Timestamp(scheduled["kickoff"]))
+    pending, ratings, logs, output = [], {}, {}, []
+    points, appearances, last_season = 0.0, 0, None
+
+    def apply(row):
+        nonlocal points, appearances
+        h, a = row["home_team"], row["away_team"]
+        rh, ra = ratings.get(h, 1500.), ratings.get(a, 1500.)
+        expected = 1 / (1 + 10 ** (-(rh - ra + (0 if row["neutral"] else 65)) / 400))
+        delta = 20 * (int(row["home_score"] > row["away_score"]) - expected)
+        ratings.update({h: rh + delta, a: ra - delta})
+        for team, pf, pa in ((h, row["home_score"], row["away_score"]), (a, row["away_score"], row["home_score"])):
+            logs.setdefault(team, []).append({"for": pf, "against": pa, "season": row["season"], "kickoff": pd.Timestamp(row["kickoff"])})
+            logs[team] = logs[team][-20:]
+        points += row["home_score"] + row["away_score"]
+        appearances += 2
+
+    for index, row in enumerate(rows):
+        kickoff = pd.Timestamp(row["kickoff"])
+        cutoff = min(now, kickoff - pd.Timedelta(hours=1))
+        while pending and pending[0][0] <= cutoff:
+            _, _, prior = heapq.heappop(pending)
+            apply(prior)
+        season = int(row["season"])
+        if last_season is not None and season > last_season:
+            ratings = {team: 1500 + (rating - 1500) * (2/3) ** (season-last_season) for team, rating in ratings.items()}
+        last_season = season
+        if row.get("completed"):
+            heapq.heappush(pending, (kickoff + pd.Timedelta(hours=8), index, row))
+        if target is not None and row["game_id"] != "__target__":
+            continue
+        league = points / appearances if appearances else 110.
+        today = kickoff.tz_convert("America/New_York").date()
+
+        def profile(team):
+            history = logs.get(team, [])
+            weights = np.array([.94 ** i * (1 if r["season"] == season else .35) for i, r in enumerate(reversed(history))])
+            total = weights.sum()
+            pf = (sum(w*r["for"] for w, r in zip(weights, reversed(history))) + 5*league) / (total+5)
+            pa = (sum(w*r["against"] for w, r in zip(weights, reversed(history))) + 5*league) / (total+5)
+            # Rest uses the known calendar, including intervening future games;
+            # scoring and Elo still use eligible completed outcomes only.
+            starts = calendar.get(team, [])
+            end = bisect_left(starts, kickoff)
+            previous = starts[max(0, end-20):end]
+            gap = (today-previous[-1].tz_convert("America/New_York").date()).days if previous else 4
+            congestion = sum(0 < (today-stamp.tz_convert("America/New_York").date()).days <= 4 for stamp in previous)
+            intervening = sum(stamp > now for stamp in previous)
+            return {"elo": ratings.get(team, 1500.), "for": float(pf), "against": float(pa), "rest": min(4, max(0, gap)),
+                    "calendar_gap": gap, "back_to_back": int(gap == 1), "congestion": congestion, "sample": len(history),
+                    "intervening_scheduled_games": intervening,
+                    "latest": history[-1]["kickoff"].isoformat() if history else None}
+
+        h, a = profile(row["home_team"]), profile(row["away_team"])
+        output.append({**row, "origin": cutoff, "home_profile": h, "away_profile": a,
+                       "elo_difference": h["elo"]-a["elo"], "scoring_for_difference": h["for"]-a["for"],
+                       "scoring_defense_difference": a["against"]-h["against"], "rest_difference": h["rest"]-a["rest"],
+                       "back_to_back_difference": a["back_to_back"]-h["back_to_back"], "congestion_difference": a["congestion"]-h["congestion"],
+                       "home_site": 0. if row["neutral"] else 1.})
+    return pd.DataFrame(output)
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def nbag_fit(games, season, source_hash):
+    import numpy as np
+    import sklearn
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+    lock = pd.Timestamp(f"{season-1}-08-01", tz="UTC")
+    work = nbag_features(games, as_of=lock)
+    work = work.loc[work.completed & work.season.between(season-5, season-1)].copy()
+    work["outcome"] = (work.home_score > work.away_score).astype(int)
+    train, cal, test = work.loc[work.season <= season-3], work.loc[work.season == season-2], work.loc[work.season == season-1]
+    for label, part, minimum in (("training", train, 500), ("calibration", cal, 100), ("holdout", test, 100)):
+        if len(part) < minimum or part.outcome.nunique() != 2:
+            raise ValueError(f"NBA {label} history is insufficient; forecast withheld")
+    model = make_pipeline(StandardScaler(with_mean=False), LogisticRegression(C=1., solver="liblinear", fit_intercept=False, max_iter=1000, random_state=0))
+    model.fit(train[list(NBAG_FEATURES)], train.outcome)
+    temperature = LogisticRegression(C=1., solver="liblinear", fit_intercept=False, max_iter=1000, random_state=0)
+    temperature.fit(model.decision_function(cal[list(NBAG_FEATURES)]).reshape(-1, 1), cal.outcome)
+    slope = float(temperature.coef_[0, 0])
+    if not np.isfinite(slope) or slope <= 0:
+        raise ValueError("NBA calibration failed its ranking check")
+    p = temperature.predict_proba(model.decision_function(test[list(NBAG_FEATURES)]).reshape(-1, 1))[:, 1]
+    if not np.isfinite(p).all() or not np.isfinite(model.steps[-1][1].coef_).all():
+        raise ValueError("NBA model fit is non-finite")
+    test = test.assign(home_probability=p)
+    elo = 1 / (1 + 10 ** (-(test.elo_difference.to_numpy() + 65*test.home_site.to_numpy()) / 400))
+    bands = []
+    for lower in (0., .4, .5, .6, .7, .8, .9):
+        upper = .4 if lower == 0 else 1.01 if lower == .9 else lower+.1
+        subset = test.loc[test.home_probability.ge(lower) & test.home_probability.lt(upper)]
+        if len(subset):
+            bands.append({"Home-chance band": f"{lower:.0%}-{min(1,upper):.0%}", "Games": len(subset), "Predicted": float(subset.home_probability.mean()), "Actual": float(subset.outcome.mean())})
+    return {"model": model, "temperature": temperature, "slope": slope, "season": season, "hash": source_hash,
+            "sklearn": sklearn.__version__, "train_n": len(train), "cal_n": len(cal), "train_start": season-5, "train_end": season-3,
+            "holdout_season": season-1, "holdout": test, "bands": bands, "metrics": nflg_metrics(test.outcome, p),
+            "constant": nflg_metrics(test.outcome, np.full(len(test), train.outcome.mean())), "elo": nflg_metrics(test.outcome, elo)}
+
+
+def nbag_matchups(board):
+    return nflg_matchups({"games": [g for g in board.get("games", []) if g.get("phase") == 2
+                                  and not nbag_exhibition({"name": g.get("game_name", ""), "competitions": [{"notes": g.get("competition_notes", [])}]})]})
+
+
+def nbag_forecast(history, fit, game, as_of=None):
+    import math
+    now = pd.Timestamp(as_of) if as_of is not None else pd.Timestamp.now(tz="UTC")
+    kickoff = pd.Timestamp(game["kickoff"])
+    if now.tzinfo is None or kickoff.tzinfo is None or kickoff <= now:
+        raise ValueError("NBA Game Winner is pregame only")
+    if fit["season"] != game["season"] or now < pd.Timestamp(f"{game['season']-1}-08-01", tz="UTC"):
+        raise ValueError("NBA model season does not match the selected game")
+    h, a = str(game["home"]["team_id"]), str(game["away"]["team_id"])
+    if h not in NBAP_TEAM_LABELS or a not in NBAP_TEAM_LABELS or h == a:
+        raise ValueError("NBA team identities are not verified")
+    source = history["games"]
+    matched = source.loc[source.game_id == str(game["event_id"])]
+    if len(matched) != 1:
+        raise ValueError("Both historical team schedules must verify the selected event")
+    row = matched.iloc[0]
+    neutral = game["home"].get("neutral_site")
+    if row.home_team != h or row.away_team != a or row.season != game["season"] or abs(row.kickoff-kickoff) > pd.Timedelta(minutes=15):
+        raise ValueError("NBA schedule sources disagree on teams, season or kickoff")
+    if neutral is not None and bool(neutral) != bool(row.neutral):
+        raise ValueError("NBA schedule sources disagree on neutral-site status")
+    target = {"kickoff": kickoff, "season": game["season"], "home_team": h, "away_team": a, "neutral": bool(row.neutral)}
+    features = nbag_features(source, target=target, as_of=now)
+    selected = features.loc[features.game_id == "__target__"]
+    x = selected[list(NBAG_FEATURES)]
+    logit = float(fit["model"].decision_function(x)[0])
+    raw = float(fit["model"].predict_proba(x)[0, 1])
+    p = float(fit["temperature"].predict_proba([[logit]])[0, 1])
+    if not math.isfinite(p) or not 0 < p < 1:
+        raise ValueError("NBA forecast is non-finite or saturated")
+    scaler, classifier = fit["model"].steps[0][1], fit["model"].steps[1][1]
+    contributions = scaler.transform(x)[0] * classifier.coef_[0] * fit["slope"]
+    if not math.isclose(sum(contributions), math.log(p/(1-p)), abs_tol=1e-7):
+        raise ValueError("NBA contribution audit failed")
+    profiles = selected.iloc[0]
+    if min(profiles.home_profile["sample"], profiles.away_profile["sample"]) < 8:
+        raise ValueError("NBA recent team history is too thin")
+    eligible = source.loc[source.completed & (source.kickoff + pd.Timedelta(hours=8) <= now)]
+    if eligible.empty or (now-eligible.kickoff.max()).days > 7:
+        raise ValueError("NBA completed-game source is stale")
+    warnings = []
+    for side, profile in (("home", profiles.home_profile), ("away", profiles.away_profile)):
+        if profile["latest"] and (now-pd.Timestamp(profile["latest"])).days > 14:
+            warnings.append(f"{game[side]['team']}: no eligible completed game in the last 14 days; long-break/roster uncertainty")
+        if profile["intervening_scheduled_games"]:
+            warnings.append(f"{game[side]['team']}: {profile['intervening_scheduled_games']} scheduled game(s) before this matchup; rest assumes the schedule holds, but no future results enter team strength")
+    side = "Home" if p >= .5 else "Away"
+    return {"version": NBAG_VERSION, "game": game, "home_probability": p, "raw_home_probability": raw,
+            "winner_side": side, "winner": game[side.lower()]["team"], "probability": max(p, 1-p), "created_at": now.isoformat(),
+            "source_hash": history["hash"], "source_loaded_at": history["loaded_at"], "history_latest": eligible.kickoff.max().isoformat(),
+            "coverage": history.get("audit", []), "warnings": warnings, "neutral": bool(row.neutral),
+            "features": [{"Signal": name, "Value": float(x.iloc[0][name]), "Log-odds contribution": float(value)} for name, value in zip(NBAG_FEATURES, contributions)],
+            "home_profile": profiles.home_profile, "away_profile": profiles.away_profile}
+
+
+def nbag_price(home_probability, home_odds=None, away_odds=None):
+    return {**nflg_price(home_probability, home_odds, away_odds), "tie_rule": "Full-game NBA moneyline including overtime; no tied final"}
+
+
+def nbag_report_context(report):
+    out = {**report, "warnings": list(report.get("warnings", []))}
+    headline = re.split(r"\.\s+(?=[A-Z])", str(report.get("note", "")), maxsplit=1)[0]
+    match = re.search(r"\b(?:is|remains|listed|designated|upgraded|downgraded)\s+(?:(?:as|to)\s+)?(questionable|probable|doubtful|available|out)\b", headline, re.I)
+    if match and report.get("status") in ("Out", "Doubtful", "Questionable", "Probable", "Available"):
+        stated = match[1].title()
+        if stated != report["status"]:
+            out["warnings"].append(f"{report.get('player', 'Player')}: structured status {report['status']} differs from headline {stated}; verify the latest official report")
+            out.update(status="Status conflict", verified=False)
+    return out
+
+
+def nbag_context(game):
+    import concurrent.futures
+    date_key = _cache_date()
+    def fetch(side):
+        try:
+            roster = nbap_roster(game[side]["team_id"], date_key)
+            reports = [nbag_report_context(nbap_availability(player, date_key) | {"player": player["name"], "player_id": player["espn_id"]}) for player in roster]
+            injuries = [{k: r.get(k) for k in ("player", "player_id", "status", "raw_status", "note", "reported_at", "source", "verified")}
+                        for r in reports if r["status"] not in ("Active/Unlisted", "Available")]
+            verified = bool(reports) and all(r.get("verified") for r in reports)
+            return side, {"injuries": injuries, "coverage_verified": verified, "roster_size": len(roster),
+                          "warnings": list(dict.fromkeys(w for r in reports for w in r.get("warnings", [])))}
+        except Exception as err:
+            return side, {"injuries": [], "coverage_verified": False, "roster_size": 0, "warnings": [f"Roster/injury context unavailable: {type(err).__name__}"]}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        rows = dict(pool.map(fetch, ("home", "away")))
+    return {**rows, "checked_at": pd.Timestamp.now(tz="UTC").isoformat()}
+
+
+def nbag_debug(result, fit):
+    g = result["game"]
+    lines = ["PROPIQ NBA GAME WINNER DEBUGGER", f"Model: {NBAG_VERSION} | research-only beta; no PLAY approval",
+             f"Event: {g['event_id']} | {g['away']['team']} @ {g['home']['team']} | {g['kickoff']} | regular season ending {g['season']}",
+             f"Snapshot UTC: {result['created_at']} | neutral venue: {result['neutral']}",
+             f"Estimated winner: {result['winner']} | chance {result['probability']:.1%}",
+             f"Home: {result['home_probability']:.2%} | Away: {1-result['home_probability']:.2%} | full game including overtime",
+             "", "SOURCE + CHRONOLOGY", f"ESPN /teams/TEAM/schedule?season=YEAR&seasontype=2 (30 teams, 7 seasons)",
+             f"Loaded UTC: {result['source_loaded_at']} | latest eligible final: {result['history_latest']} | SHA256: {result['source_hash']}",
+             "Both team schedules must corroborate each game. NBA Cup championship, preseason, play-in and playoffs excluded.",
+             "Finals enter features 8h after kickoff; conservative availability proxy, not archived publication timestamps. Target-game, future and not-yet-eligible results cannot enter a pregame forecast.",
+             f"Training: seasons ending {fit['train_start']}-{fit['train_end']} ({fit['train_n']} games); calibration: {fit['season']-2} ({fit['cal_n']}); untouched holdout: {fit['holdout_season']}",
+             f"Temperature slope: {fit['slope']:.4f} | raw home chance {result['raw_home_probability']:.2%} | sklearn {fit['sklearn']}",
+             "Elo K20, home update +65, offseason carry 2/3; scoring L20, recency .94, prior-season .35, five-game league prior; rest capped 0-4 calendar days; congestion is prior four days.",
+             "No odds, eventual lineups, future injury reports, or full-season aggregates enter historical features.",
+             "", "EXECUTED FEATURES | VALUE | CALIBRATED LOG-ODDS CONTRIBUTION"]
+    lines += [f"{r['Signal']} | {r['Value']:.4f} | {r['Log-odds contribution']:+.4f}" for r in result["features"]]
+    lines += ["", "TEAM PROFILES"]
+    for side in ("home", "away"):
+        profile = result[f"{side}_profile"]
+        lines.append(f"{g[side]['team']}: {profile['sample']} eligible scoring games; scheduled gap {profile.get('calendar_gap', profile['rest'])}d (feature capped at 4); B2B {bool(profile['back_to_back'])}; prior-4-day scheduled games {profile['congestion']}; latest eligible final {profile['latest']}")
+    lines += ["Rest/congestion use scheduled dates, including intervening unplayed games. Only scoring/Elo use the 8-hour result buffer.",
+              "", "AVAILABILITY CONTEXT (NO NUMERIC INJURY ADJUSTMENTS)", f"Accessed UTC: {result['context']['checked_at']}; injury feed cached up to 5 minutes, rosters up to 15"]
+    for side in ("home", "away"):
+        ctx = result["context"][side]
+        lines.append(f"{g[side]['team']}: roster {ctx['roster_size']}; current coverage verified {ctx['coverage_verified']}")
+        lines += [f"{r['player']} | {r['status']} | {r['note']} | {r['source']} | reported {r['reported_at']} | verified {r['verified']}" for r in ctx["injuries"]]
+        lines += ctx["warnings"]
+    lines += ["Lineups, traded-player impact, load management and player-specific matchups are not numerically modeled. Unlisted is not medical clearance.",
+              "", "MANUAL MONEYLINE COMPARISON", f"Book: {result.get('book') or 'Unspecified'} | comparison UTC: {result['created_at']} | unverified manual prices"]
+    for side in ("home", "away"):
+        q = result["price"][side]
+        lines.append(f"{g[side]['team']}: " + (f"{q['american']:+d} | break-even {q['break_even']:.1%} | modeled net/unit {q['expected_net_per_unit']:+.3f}" if q else "price unavailable"))
+    price = result["price"]
+    if price["home_no_vig"] is not None:
+        lines.append(f"Two-sided no-vig market: home {price['home_no_vig']:.1%}; away {price['away_no_vig']:.1%}")
+    lines += ["A positive modeled return is a research discrepancy, not a verified edge. Verify offered price, overtime rules and team news.",
+              "", "HISTORICAL HOLDOUT (NOT PROSPECTIVE VALIDATION)", str(fit["metrics"]),
+              f"Constant training-rate baseline: {fit['constant']}", f"Fixed Elo baseline: {fit['elo']}",
+              "Historical market prices are unavailable from this source. No market-superiority or historical ROI claim.",
+              "", "COVERAGE AUDIT", *[str(row) for row in result["coverage"]], *result["warnings"]]
+    return "\n".join(lines)
+
+
+def nbag_capture(result):
+    import uuid
+    g = result["game"]
+    if pd.Timestamp(g["kickoff"]) <= pd.Timestamp.now(tz="UTC"):
+        return False
+    side = result["winner_side"].lower()
+    own, other = g[side], g["away" if side == "home" else "home"]
+    frozen = {key: value for key, value in result.items() if key != "price"}
+    row = {"sport": "NBA", "stat": "Game Winner", "model_version": NBAG_VERSION, "player": own["team"], "player_id": own["team_id"],
+           "player_team": own["team"], "opp": other["team"], "line": 0, "side": result["winner_side"], "adj": result["probability"]*100,
+           "entry_action": "WATCH", "tier": "Research only", "entry_blockers": ["NBA Game Winner beta: research only"],
+           "model_flags": result["warnings"], "game_id": g["event_id"], "game_datetime": g["kickoff"],
+           "game_date": pd.Timestamp(g["kickoff"]).tz_convert("America/New_York").date().isoformat(),
+           "line_verification_required": True, "slate_source": "manual_moneyline", "nba_game_snapshot": frozen, "nba_game_price": result["price"]}
+    save_model_prediction_batch([row], str(uuid.uuid4()), st.session_state.get("session_id", ""), "game_winner_analyzer")
+    return True
+
+
+def nbag_settlement(row):
+    try:
+        snapshot = (row.get("signal_snapshot") or {}).get("nba_game_snapshot") or {}
+        game = snapshot.get("game") or {}
+        event = str(game.get("event_id", ""))
+        side = row.get("side")
+        kickoff = nbag_stamp(game.get("kickoff"))
+        captured = nbag_stamp(row.get("created_at"))
+        if not event or event != str(row.get("event_id")) or side not in ("Home", "Away") or kickoff is None or captured is None or captured >= kickoff or kickoff >= pd.Timestamp.now(tz="UTC"):
+            return None
+        if str(game[side.lower()]["team_id"]) != str(row.get("player_id")):
+            return None
+        payload = nbap_json(f"{NBAP_ESPN}/summary?event={event}")
+        header = payload.get("header") or {}
+        if str(header.get("id")) != event or nfl_number((header.get("season") or {}).get("type")) != 2:
+            return None
+        # Reuse strict game parsing while retaining the summary's original season/phase.
+        parsed = nbag_event({**header, "date": (header.get("competitions") or [{}])[0].get("date")}, game["season"])
+        if parsed is None or not parsed["completed"] or abs(parsed["kickoff"]-kickoff) > pd.Timedelta(minutes=15):
+            return None
+        if parsed["home_team"] != str(game["home"]["team_id"]) or parsed["away_team"] != str(game["away"]["team_id"]):
+            return None
+        margin = parsed["home_score"]-parsed["away_score"]
+        hit = margin > 0 if side == "Home" else margin < 0
+        return {"actual": margin, "result": "Hit" if hit else "Miss",
+                "audit": {"event_id": event, "home_team_id": parsed["home_team"], "away_team_id": parsed["away_team"],
+                          "home_score": parsed["home_score"], "away_score": parsed["away_score"], "source": "ESPN final summary",
+                          "checked_at": pd.Timestamp.now(tz="UTC").isoformat()}}
+    except Exception:
+        return None
+
+
+def nbag_forward_rows(predictions):
+    selected = {}
+    for row in predictions or []:
+        if row.get("sport") != "NBA" or row.get("market") != "Game Winner":
+            continue
+        game = ((row.get("signal_snapshot") or {}).get("nba_game_snapshot") or {}).get("game") or {}
+        captured = nbag_stamp(row.get("created_at"))
+        kickoff = nbag_stamp(game.get("kickoff"))
+        if not game.get("event_id") or str(game["event_id"]) != str(row.get("event_id")) or captured is None or kickoff is None or captured >= kickoff:
+            continue
+        if row.get("side") not in ("Home", "Away") or not 0 < nfl_number(row.get("probability"), -1) < 100:
+            continue
+        key = (row.get("model_version"), str(game["event_id"]))
+        if key not in selected or captured > pd.to_datetime(selected[key]["created_at"], utc=True):
+            selected[key] = row
+    return list(selected.values())
+
+
+def render_nbag_results(predictions):
+    rows = nbag_forward_rows(predictions)
+    if not rows:
+        return
+    with st.expander("NBA Game Winner: forward results", expanded=True):
+        version = st.selectbox("NBA Game Winner model", sorted({r["model_version"] for r in rows}, reverse=True), key="nbag_results_version")
+        rows = [r for r in rows if r["model_version"] == version]
+        settled = [r for r in rows if r.get("result") in ("Hit", "Miss")]
+        report = ["PROPIQ NBA GAME WINNER FORWARD REPORT", f"Model: {version}",
+                  "Unit: latest valid pregame forecast per exact event, including winner changes",
+                  f"Captured games: {len(rows)} | graded games: {len(settled)}"]
+        if settled:
+            m = nflg_metrics([int(r["result"] == "Hit") for r in settled], [r["probability"]/100 for r in settled])
+            report += [f"Winner hit rate: {sum(r['result']=='Hit' for r in settled)/len(settled):.1%}",
+                       f"Mean selected-team chance: {m['predicted_home']:.1%} | Brier: {m['brier']:.3f}"]
+        st.code("\n".join(report), language=None)
+        st.download_button("Download NBA Game Winner report", "\n".join(report), "nba-game-winner-results.txt", key="nbag_results_download")
+        table = pd.DataFrame([{ "Event": r.get("event_id"), "Team": r.get("player"), "Chance": r.get("probability"),
+                               "Pregame UTC": r.get("created_at"), "Kickoff UTC": r.get("game_datetime"), "Result": r.get("result", "Pending")} for r in rows])
+        st.dataframe(table, hide_index=True, use_container_width=True)
+        st.download_button("Download NBA Game Winner decisions", table.to_csv(index=False), "nba-game-winner-decisions.csv", key="nbag_decisions_download")
+        st.caption("Separate from NBA player props and NFL team games. Small samples do not establish calibration or profit. No automatic refitting or beta promotion.")
+
+
+def render_nbag_backtest(fit):
+    with st.expander("NBA historical backtest"):
+        m = fit["metrics"]
+        st.write(f"Untouched season ending {fit['holdout_season']}: {m['n']} games; winner accuracy {m['accuracy']:.1%}; Brier {m['brier']:.3f}; log loss {m['log_loss']:.3f}.")
+        st.write(f"Same-game Brier baselines: constant training home-win rate {fit['constant']['brier']:.3f}; fixed Elo {fit['elo']['brier']:.3f}.")
+        st.caption("Retrospective chronological replay, not prospective validation. Fit and temperature calibration use earlier seasons only. Today's corrected historical data cannot reconstruct every pregame source state. No historical odds benchmark or ROI claim is available.")
+        st.dataframe(pd.DataFrame(fit["bands"]), hide_index=True, use_container_width=True)
+        table = fit["holdout"][["game_id", "kickoff", "home_team", "away_team", "home_score", "away_score", "home_probability"]]
+        st.download_button("Download NBA backtest games", table.to_csv(index=False), "nba-game-winner-backtest.csv", key="nbag_backtest_download")
+
+
+def render_nbag_analyzer():
+    st.subheader("NBA Game Winner")
+    st.caption("Team-strength baseline / Full-game moneyline / Beta")
+    try:
+        board = nbap_board(_cache_date())
+        games = nbag_matchups(board)
+        if board.get("warnings"):
+            st.warning("Some NBA schedule dates could not be checked. Only verified upcoming games are shown.")
+        if not games:
+            st.write("No verified upcoming regular-season NBA games are available.")
+            return
+    except Exception as err:
+        st.error(f"NBA schedule unavailable: {err}")
+        return
+    by_id = {g["event_id"]: g for g in games}
+    if st.session_state.get("nbag_game") not in by_id:
+        st.session_state.nbag_game = games[0]["event_id"]
+    selected = st.selectbox("NBA matchup", list(by_id), format_func=lambda eid: f"{by_id[eid]['away']['team']} @ {by_id[eid]['home']['team']} / {hub_timestamp(by_id[eid]['kickoff'])}", key="nbag_game")
+    game = by_id[selected]
+    st.session_state.setdefault("nbag_quotes", {})
+    if st.session_state.get("nbag_quote_event") != selected:
+        previous = st.session_state.nbag_quotes.get(selected, {})
+        for name in ("home_odds", "away_odds", "book"):
+            st.session_state[f"nbag_{name}"] = previous.get(name, "")
+        st.session_state.nbag_quote_event = selected
+        st.session_state.nbag_ot_rule = False
+    a, b = st.columns(2)
+    home = a.text_input(f"{game['home']['team']} moneyline", placeholder="-150", key="nbag_home_odds")
+    away = b.text_input(f"{game['away']['team']} moneyline", placeholder="+130", key="nbag_away_odds")
+    book = st.text_input("Sportsbook (optional)", key="nbag_book")
+    st.session_state.nbag_quotes[selected] = {"home_odds": home, "away_odds": away, "book": book}
+    ot = st.checkbox("These prices are for the full-game, two-way moneyline including overtime", key="nbag_ot_rule")
+    request = (selected, game["kickoff"], home, away, book, ot, NBAG_VERSION)
+    if st.button("Analyze NBA matchup", icon=":material/query_stats:", type="primary", use_container_width=True, key="nbag_analyze"):
+        st.session_state.pop("nbag_result", None)
+        try:
+            import sklearn
+            if (home.strip() or away.strip()) and not ot:
+                raise ValueError("Confirm full-game overtime-inclusive moneyline rules before comparing prices")
+            nbag_price(.5, home, away)
+            with st.status("Checking NBA team history", expanded=False) as status:
+                history = nbag_history(game["season"], pd.Timestamp.now(tz="UTC").floor("30min").isoformat(), _on_update=lambda text: status.update(label=text))
+                status.update(label="Fitting and testing the season-locked NBA model")
+                fit = nbag_fit(history["games"], game["season"], history["hash"])
+                result = nbag_forecast(history, fit, game)
+                status.update(label="Checking current team availability")
+                result.update(price=nbag_price(result["home_probability"], home, away), book=book, context=nbag_context(game))
+                captured = nbag_capture(result)
+                st.session_state.nbag_result = (request, result, fit, captured)
+                status.update(label="NBA matchup research ready", state="complete")
+        except ImportError:
+            st.error("Game Winner needs scikit-learn. Add scikit-learn>=1.6,<1.7 to your existing deployment requirements.")
+        except Exception as err:
+            st.error(f"NBA Game Winner could not complete: {err}")
+            st.code(f"PROPIQ NBA GAME WINNER DEBUGGER\n{NBAG_VERSION}\nEvent: {selected}\nPREFLIGHT ERROR: {err}", language=None)
+    saved = st.session_state.get("nbag_result")
+    if not saved or saved[0] != request:
+        return
+    _, result, fit, captured = saved
+    now = pd.Timestamp.now(tz="UTC")
+    if pd.Timestamp(game["kickoff"]) <= now:
+        st.warning("Kickoff has passed. This saved forecast and price check are no longer current.")
+        return
+    if (now-pd.Timestamp(result["created_at"])).total_seconds() > 900:
+        st.warning("This forecast and manual price comparison are over 15 minutes old. Recheck team news and current prices.")
+    st.divider()
+    st.caption("ESTIMATED WINNER / TEAM-STRENGTH BASELINE")
+    logo, title = st.columns([1, 3])
+    winner = game[result["winner_side"].lower()]
+    if winner.get("team_logo"):
+        logo.image(winner["team_logo"], width=64)
+    title.subheader(f"{result['winner']} / {result['probability']:.0%} win chance")
+    a, b = st.columns(2)
+    a.metric(game["home"]["team"], f"{result['home_probability']:.1%}")
+    b.metric(game["away"]["team"], f"{1-result['home_probability']:.1%}")
+    st.warning("Research-only beta. This is not a lineup-adjusted forecast: current injuries, load management, trades and specific player matchups do not numerically change the baseline. No PLAY approval.")
+    for note in result["warnings"]:
+        st.warning(note)
+    for side in ("home", "away"):
+        ctx = result["context"][side]
+        if not ctx["coverage_verified"]:
+            st.warning(f"{game[side]['team']}: current injury/roster coverage is incomplete; participation is not cleared.")
+        elif ctx["injuries"]:
+            st.write(f"{game[side]['team']}: {len(ctx['injuries'])} reported availability designations. Details below; not a confirmed lineup.")
+    st.subheader("Price check")
+    quotes = []
+    for side in ("home", "away"):
+        q = result["price"][side]
+        if q:
+            p = result["home_probability"] if side == "home" else 1-result["home_probability"]
+            quotes.append({"Team": game[side]["team"], "Manual odds": f"{q['american']:+d}", "Break-even": f"{q['break_even']:.1%}", "Model chance": f"{p:.1%}", "Modeled net / unit": f"{q['expected_net_per_unit']:+.3f}"})
+    if quotes:
+        st.dataframe(pd.DataFrame(quotes), hide_index=True, use_container_width=True)
+        if result["price"]["home_no_vig"] is not None:
+            st.write(f"Two-sided no-vig market: {game['home']['team']} {result['price']['home_no_vig']:.1%} / {game['away']['team']} {result['price']['away_no_vig']:.1%}.")
+        st.caption("Manual prices are unverified. Full-game NBA moneyline including overtime only, not regulation/three-way or player props. Positive modeled return is a discrepancy to investigate, not proof of an edge.")
+    else:
+        st.write("No prices entered. A likely winner is not necessarily good value at the offered price.")
+    with st.expander("NBA team evidence and availability"):
+        st.dataframe(pd.DataFrame(result["features"]), hide_index=True, use_container_width=True)
+        for side in ("home", "away"):
+            ctx, profile = result["context"][side], result[f"{side}_profile"]
+            st.write(f"{game[side]['team']}: {profile['sample']} eligible scoring games; {profile.get('calendar_gap', profile['rest'])} calendar days from prior scheduled game; back-to-back {bool(profile['back_to_back'])}; {profile['congestion']} scheduled games in prior four days.")
+            if ctx["injuries"]:
+                st.dataframe(pd.DataFrame(ctx["injuries"]), hide_index=True, use_container_width=True)
+            for note in ctx["warnings"]:
+                st.write(note)
+        st.caption("Unlisted is not medical clearance. Scoring profiles use full-game points, not possession-adjusted ratings or individual defensive assignments.")
+    with st.expander("Copyable NBA Game Winner debugger"):
+        report = nbag_debug(result, fit)
+        st.code(report, language=None)
+        st.download_button("Download NBA Game Winner debugger", report, "nba-game-winner-debug.txt", key="nbag_debug_download")
+    render_nbag_backtest(fit)
+    if captured:
+        st.caption("Pregame forecast recorded for NBA Game Winner forward results in Results. Durable capture requires a healthy Supabase model_predictions table; otherwise only this session retains it.")
+
+
+def render_nbap_workspace():
+    if st.session_state.get("nbap_jump"):
+        st.session_state.nba_mode = "Player Props"
+    mode = st.radio("NBA research", ["Player Props", "Game Winner"], horizontal=True, key="nba_mode", label_visibility="collapsed")
+    if mode == "Game Winner":
+        with st.container(key="nbag_workspace"):
+            st.markdown("""<style>
+            .st-key-nbag_workspace [data-testid="stAlert"] p,
+            .st-key-nbag_workspace [data-testid="stAlert"] li { color: #edf3f8 !important; }
+            .st-key-nbag_workspace [data-testid="stCode"],
+            .st-key-nbag_workspace [data-testid="stCode"] pre { background: #11191f !important; }
+            .st-key-nbag_workspace [data-testid="stCode"] code,
+            .st-key-nbag_workspace [data-testid="stCode"] span { color: #dce7ef !important; }
+            </style>""", unsafe_allow_html=True)
+            render_nbag_analyzer()
+    else:
+        render_nbap_analyzer()
+
+
 def nbap_market(value):
     return "Points" if re.sub(r"\s+", " ", str(value).strip().lower()) in ("points", "pts") else None
 
@@ -6251,6 +7469,8 @@ def nbap_parse_games(payload, now):
                           "season": int((event.get("season") or {}).get("year") or nbap_season(start)[0]),
                           "team_id": str(own["id"]), "team": own.get("abbreviation", ""), "opponent_id": str(opp["id"]), "opponent": opp.get("abbreviation", ""),
                           "venue": venue, "game_name": event.get("shortName", ""), "stadium": comp.get("venue", {}).get("fullName", ""),
+                          "neutral_site": comp.get("neutralSite"), "team_logo": own.get("logo", ""),
+                          "competition_notes": comp.get("notes", []),
                           "spread": nfl_number(odds.get("pointSpread", {}).get(venue, {}).get("close", {}).get("line")),
                           "team_aliases": [own.get(k, "") for k in ("abbreviation", "displayName", "shortDisplayName", "location", "name")]})
     return games
@@ -8293,6 +9513,14 @@ for _nfl_widget_key in ("nfl_player", "nfl_market_input", "nfl_line", "nfl_side"
     if _nfl_widget_key in st.session_state:
         st.session_state[_nfl_widget_key] = st.session_state[_nfl_widget_key]
 
+for _nflg_widget_key in ("nfl_mode", "nflg_game", "nflg_home_odds", "nflg_away_odds", "nflg_book", "nflg_tie_rule"):
+    if _nflg_widget_key in st.session_state:
+        st.session_state[_nflg_widget_key] = st.session_state[_nflg_widget_key]
+
+for _nbag_widget_key in ("nba_mode", "nbag_game", "nbag_home_odds", "nbag_away_odds", "nbag_book", "nbag_ot_rule"):
+    if _nbag_widget_key in st.session_state:
+        st.session_state[_nbag_widget_key] = st.session_state[_nbag_widget_key]
+
 for _cfb_widget_key in ("cfb_player", "cfb_market", "cfb_line", "cfb_side", "cfb_game", "cfb_scan_market", "cfb_scan_side", "cfb_scan_reduced"):
     if _cfb_widget_key in st.session_state:
         st.session_state[_cfb_widget_key] = st.session_state[_cfb_widget_key]
@@ -8681,6 +9909,8 @@ def render_workspace_shell():
     view = str(st.session_state.get("active_view", "home"))
     sport = workspace_sport()
     titles = {"home":"Daily desk", "analyze":"Player research", "edge":"Edge scanner", "picks":"Pick list", "results":"Results"}
+    if sport in ("nba", "nfl"):
+        titles["analyze"] = "Game + player research"
     context_label = "BASKETBALL + FOOTBALL" if view == "home" else sport.upper() if view in ("analyze", "edge") else "ALL SPORTS"
     with st.container(key="workspace_header"):
         brand, context, tools = st.columns([2, 5, 1])
@@ -9144,6 +10374,8 @@ def build_model_prediction_rows(results: list, scan_id: str,
             "nba_uncertainty_audit", "nba_source_audit", "evidence_warning_penalty",
             "nba_health_context", "nba_availability_report", "nba_minutes_sensitivity",
             "entry_blockers",
+            "nfl_game_snapshot", "nfl_game_price",
+            "nba_game_snapshot", "nba_game_price",
         )
         signal_snapshot = {
             key: _learning_json_safe(result.get(key))
@@ -9624,7 +10856,8 @@ def settle_model_predictions(predictions: list, max_events: int = 40) -> dict:
         game_day = stamp.date() if pd.notna(stamp) else today
         return (
             0 if game_day < today else 1,
-            0 if str(sample.get("model_version", "")) in (MODEL_LEARNING_VERSION, NBA_POINTS_MODEL_VERSION) else 1,
+            0 if str(sample.get("model_version", "")) in (MODEL_LEARNING_VERSION, NBA_POINTS_MODEL_VERSION)
+                 or (sample.get("sport") in ("NFL", "NBA") and sample.get("market") == "Game Winner") else 1,
             float(attempts.get(_settlement_attempt_key(group_key), 0.0) or 0.0),
             game_day,
             str(group_key),
@@ -9640,11 +10873,16 @@ def settle_model_predictions(predictions: list, max_events: int = 40) -> dict:
         attempts[_settlement_attempt_key(group_key)] = time.time()
         is_current_model = (
             str(sample.get("model_version", "")) in (MODEL_LEARNING_VERSION, NBA_POINTS_MODEL_VERSION)
+            or (sample.get("sport") in ("NFL", "NBA") and sample.get("market") == "Game Winner")
         )
         if is_current_model:
             checked_current += 1
         sport = str(sample.get("sport", "")).upper()
-        if sport in ("NFL", "CFB"):
+        is_game_winner = sport in ("NFL", "NBA") and sample.get("market") == "Game Winner"
+        if is_game_winner:
+            game_settled = nbag_settlement(sample) if sport == "NBA" else nflg_settlement(sample)
+            actual = game_settled["actual"] if game_settled else None
+        elif sport in ("NFL", "CFB"):
             actual = cfb_actual(sample) if sport == "CFB" else nfl_actual(sample)
         elif sport == "MLB":
             actual = _learning_mlb_actual(
@@ -9678,13 +10916,13 @@ def settle_model_predictions(predictions: list, max_events: int = 40) -> dict:
             continue
 
         for row in rows:
-            result = _learning_pick_result(actual, float(row.get("line", 0)), row.get("side", "Over"))
+            result = game_settled["result"] if is_game_winner else _learning_pick_result(actual, float(row.get("line", 0)), row.get("side", "Over"))
             probability = float(row.get("probability", 50) or 50) / 100.0
             if sport in ("NFL", "CFB", "NBA"):
                 push_probability = float((row.get("signal_snapshot") or {}).get("push_probability", 0) or 0)
                 probability = min(1.0, probability / max(1e-9, 1 - push_probability))
             outcome = 1.0 if result == "Hit" else 0.0 if result == "Miss" else None
-            closing_line, closing_source, closing_at = _learning_closing_line(row)
+            closing_line, closing_source, closing_at = (None, None, None) if is_game_winner else _learning_closing_line(row)
             updates = {
                 "status": "Settled",
                 "result": result,
@@ -9695,8 +10933,11 @@ def settle_model_predictions(predictions: list, max_events: int = 40) -> dict:
                 "closing_line_source": closing_source,
                 "closing_line_captured_at": closing_at,
             }
-            if sport == "NBA":
+            if sport == "NBA" and not is_game_winner:
                 updates["signal_snapshot"] = {**(row.get("signal_snapshot") or {}), "nba_settlement_audit":settled.get("audit")}
+            if is_game_winner:
+                audit_key = "nba_game_settlement" if sport == "NBA" else "nfl_game_settlement"
+                updates["signal_snapshot"] = {**(row.get("signal_snapshot") or {}), audit_key: game_settled["audit"]}
             update_model_prediction_row(row, updates)
             updated += 1
             if is_current_model:
@@ -9806,6 +11047,8 @@ def _learning_evaluation_rows(predictions: list) -> list:
     """Normalize settled ledger rows for calibration and closing-line analysis."""
     rows = []
     for item in predictions or []:
+        if item.get("sport") in ("NBA", "NFL") and item.get("market") == "Game Winner":
+            continue
         result = str(item.get("result", item.get("status", "Pending")))
         if result not in ("Hit", "Miss"):
             continue
@@ -10488,6 +11731,18 @@ def render_model_learning_dashboard(predictions: list) -> None:
         row for row in (predictions or [])
         if str(row.get("sport", "")).upper() != "WNBA"
     ]
+    nba_game_predictions = [row for row in predictions if row.get("sport") == "NBA" and row.get("market") == "Game Winner"]
+    if nba_game_predictions:
+        render_nbag_results(nba_game_predictions)
+        predictions = [row for row in predictions if row not in nba_game_predictions]
+    game_predictions = [row for row in predictions if row.get("sport") == "NFL" and row.get("market") == "Game Winner"]
+    if game_predictions:
+        render_nflg_results(game_predictions)
+        predictions = [row for row in predictions if row not in game_predictions]
+        if not predictions:
+            return
+    if nba_game_predictions and not predictions:
+        return
     st.markdown(
         "<div class='section-header'>Model Learning Loop</div>",
         unsafe_allow_html=True,
@@ -27617,7 +28872,7 @@ if st.session_state.active_sport == "nfl":
     .st-key-nfl_workspace [data-testid="stCaptionContainer"], .st-key-nfl_workspace [data-testid="stMetricLabel"] { color: #a7b6c3 !important; }
     </style>""", unsafe_allow_html=True)
     with st.container(key="nfl_workspace"):
-        render_nfl_analyzer()
+        render_nfl_workspace()
     st.stop()
 
 if st.session_state.active_sport == "edge":
@@ -33726,7 +34981,7 @@ if st.session_state.active_sport not in ("nba",):
     st.stop()
 
 with st.container(key="nfl_workspace"):
-    render_nbap_analyzer()
+    render_nbap_workspace()
 st.stop()
 
 # ── NBA Player Prop mode ─────────────────────────────────────
