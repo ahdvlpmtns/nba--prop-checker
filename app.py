@@ -7515,31 +7515,48 @@ def nbap_json(url):
             raise
 
 
-def nbap_parse_games(payload, now):
+def nbap_parse_games(payload, now, audit=None):
     games = []
     for event in payload.get("events", []):
-        comp = (event.get("competitions") or [{}])[0]
-        phase = int((event.get("seasonType") or {}).get("type") or (event.get("season") or {}).get("type") or 0)
-        start = pd.to_datetime(event.get("date"), utc=True, errors="coerce")
-        status = comp.get("status", event.get("status", {})).get("type", {})
-        if phase != 2 or pd.isna(start) or start <= now or status.get("state") != "pre" or comp.get("timeValid") is False or event.get("timeValid") is False:
-            continue
-        if any(w in str(status.get("name", "")).lower() for w in ("postpon", "cancel", "delay", "suspend")):
-            continue
-        teams = {c.get("homeAway"): c.get("team", {}) for c in comp.get("competitors", [])}
-        if not all(teams.get(v, {}).get("id") for v in ("home", "away")):
-            continue
-        for venue, other in (("home", "away"), ("away", "home")):
-            own, opp = teams[venue], teams[other]
-            odds = (comp.get("odds") or [{}])[0]
-            games.append({"sport": "NBA", "game_id": str(event["id"]), "kickoff": start.isoformat(), "phase": 2,
-                          "season": int((event.get("season") or {}).get("year") or nbap_season(start)[0]),
-                          "team_id": str(own["id"]), "team": own.get("abbreviation", ""), "opponent_id": str(opp["id"]), "opponent": opp.get("abbreviation", ""),
-                          "venue": venue, "game_name": event.get("shortName", ""), "stadium": comp.get("venue", {}).get("fullName", ""),
-                          "neutral_site": comp.get("neutralSite"), "team_logo": own.get("logo", ""),
-                          "competition_notes": comp.get("notes", []),
-                          "spread": nfl_number(odds.get("pointSpread", {}).get(venue, {}).get("close", {}).get("line")),
-                          "team_aliases": [own.get(k, "") for k in ("abbreviation", "displayName", "shortDisplayName", "location", "name")]})
+        try:
+            if not isinstance(event, dict) or not event.get("id"):
+                raise ValueError("Event identity unavailable")
+            comp = (event.get("competitions") or [{}])[0]
+            if not isinstance(comp, dict) or not comp:
+                raise ValueError("Competition unavailable")
+            phase = str((event.get("seasonType") or {}).get("type") or (event.get("season") or {}).get("type") or 0)
+            start = pd.to_datetime(event.get("date"), utc=True, errors="coerce")
+            if pd.isna(start):
+                raise ValueError("Event start unavailable")
+            status = ((comp.get("status") or event.get("status") or {}).get("type") or {})
+            if phase != "2" or start <= now or status.get("state") != "pre" or comp.get("timeValid") is False or event.get("timeValid") is False:
+                continue
+            if any(w in str(status.get("name", "")).lower() for w in ("postpon", "cancel", "delay", "suspend")):
+                continue
+            teams = {c.get("homeAway"): c.get("team") or {} for c in (comp.get("competitors") or []) if isinstance(c, dict)}
+            if not all(teams.get(v, {}).get("id") for v in ("home", "away")) or str(teams["home"]["id"]) == str(teams["away"]["id"]):
+                raise ValueError("Two distinct team identities required")
+            season = int((event.get("season") or {}).get("year") or nbap_season(start)[0])
+            if season != nbap_season(start)[0]:
+                raise ValueError("Event season does not match its start date")
+            # Optional broadcast/odds metadata must not invalidate a verified event.
+            odds = next((o for o in (comp.get("odds") or []) if isinstance(o, dict)), {})
+            venue_info = comp.get("venue") if isinstance(comp.get("venue"), dict) else {}
+            spreads = odds.get("pointSpread") if isinstance(odds.get("pointSpread"), dict) else {}
+            for venue, other in (("home", "away"), ("away", "home")):
+                own, opp = teams[venue], teams[other]
+                side_spread = spreads.get(venue) if isinstance(spreads.get(venue), dict) else {}
+                close = side_spread.get("close") if isinstance(side_spread.get("close"), dict) else {}
+                games.append({"sport": "NBA", "game_id": str(event["id"]), "kickoff": start.isoformat(), "phase": 2,
+                              "season": season,
+                              "team_id": str(own["id"]), "team": own.get("abbreviation", ""), "opponent_id": str(opp["id"]), "opponent": opp.get("abbreviation", ""),
+                              "venue": venue, "game_name": event.get("shortName", ""), "stadium": venue_info.get("fullName", ""),
+                              "neutral_site": comp.get("neutralSite"), "team_logo": own.get("logo", ""),
+                              "competition_notes": comp.get("notes") or [], "spread": nfl_number(close.get("line")),
+                              "team_aliases": [own.get(k, "") for k in ("abbreviation", "displayName", "shortDisplayName", "location", "name")]})
+        except (AttributeError, IndexError, TypeError, ValueError) as err:
+            if audit is not None:
+                audit.append(f"Event {event.get('id', 'unknown') if isinstance(event, dict) else 'unknown'}: {type(err).__name__}: {err}")
     return games
 
 
@@ -7551,26 +7568,37 @@ def nbap_board(date_key):
     stopped = threading.Event()
     dates = [(pd.Timestamp(date_key) + pd.Timedelta(days=i)).strftime("%Y%m%d") for i in range(15)]
     def fetch(day):
+        url = f"{NBAP_ESPN}/scoreboard?dates={day}&limit=1000"
         if stopped.is_set():
-            return [], f"Schedule {day}: request withheld after provider/network failure", False
+            detail = "Request withheld after provider/network failure"
+            return [], [f"Schedule {day}: {detail}"], {"date": day, "url": url, "state": "withheld", "error": detail}
         try:
-            payload = nbap_json(f"{NBAP_ESPN}/scoreboard?dates={day}&limit=1000")
+            payload = nbap_json(url)
             if not isinstance(payload.get("events"), list):
                 raise ValueError("ESPN scoreboard is missing its events array")
-            return nbap_parse_games(payload, now), "", True
+            issues = []
+            games = nbap_parse_games(payload, now, issues)
+            if payload["events"] and len(issues) == len(payload["events"]):
+                raise ValueError("No schedule events could be parsed: " + "; ".join(issues))
+            return games, [f"Schedule {day}: {issue}" for issue in issues], {"date": day, "url": url,
+                    "state": "partial" if issues else "verified", "raw_events": len(payload["events"]), "upcoming_team_entries": len(games),
+                    "checked_at": pd.Timestamp.now(tz="UTC").isoformat(), "issues": issues}
         except Exception as err:
             if isinstance(err, (requests.ConnectionError, requests.Timeout)) or (getattr(err, "provider_status", None) or getattr(getattr(err, "response", None), "status_code", None)) in (401, 403, 429):
                 stopped.set()
-            return [], f"Schedule {day}: {nbap_source_error(err)}", False
+            detail = getattr(err, "source_detail", nbap_source_error(err))
+            return [], [f"Schedule {day}: {nbap_source_error(err)}"], {"date": day, "url": url, "state": "failed", "error": nbap_source_error(err), "detail": detail}
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         batches = list(pool.map(fetch, dates))
-    warnings = [w for _, w, _ in batches if w]
-    if not any(ok for _, _, ok in batches):
+    warnings = [w for _, batch_warnings, _ in batches for w in batch_warnings]
+    schedule_audit = [row for _, _, row in batches]
+    if not any(row["state"] in ("verified", "partial") for row in schedule_audit):
         err = ValueError("NBA schedule unavailable; no dates could be verified")
-        err.source_detail = "\n".join(warnings)
+        err.schedule_audit = schedule_audit
+        err.source_detail = "\n".join(f"Schedule {r['date']}: {r.get('detail', r.get('error', ''))}" for r in schedule_audit)
         raise err
     unique = {(g["game_id"], g["team_id"]): g for batch, _, _ in batches for g in batch}
-    return {"games": sorted(unique.values(), key=lambda g: g["kickoff"]), "warnings": warnings}
+    return {"games": sorted(unique.values(), key=lambda g: g["kickoff"]), "warnings": warnings, "schedule_audit": schedule_audit}
 
 
 @st.cache_data(ttl=900, show_spinner=False)
@@ -7632,10 +7660,12 @@ def nbap_directory(date_key):
     unique_players = [p for p in players if counts[p["espn_id"]] == 1]
     if not unique_players:
         err = ValueError("NBA rosters unavailable; identity cannot be verified")
+        err.schedule_audit = board.get("schedule_audit", [])
         err.roster_audit = [{**r, "error": r["error"] or "No unambiguous player identities remain"} for _, r in batches]
         err.source_detail = "\n".join(f"Roster {r['team_id']}: {r['error']}\n{r.get('detail', '')}" for r in err.roster_audit)
         raise err
     return {"players": unique_players, "games": board["games"],
+            "schedule_audit": board.get("schedule_audit", []),
             "roster_audit": [r for _, r in batches],
             "warnings": board["warnings"] + [f"Roster {r['team_id']}: {r['error']}" for _, r in batches if r["error"]] + (["Duplicate roster identities excluded"] if any(n > 1 for n in counts.values()) else [])}
 
@@ -7660,9 +7690,22 @@ def nbap_preflight_debug(err, date_key):
                       "Loading pipeline: espn-recovery-v1",
                       f"Generated UTC: {pd.Timestamp.now(tz='UTC').isoformat()}", f"Directory date: {date_key}",
                       f"PREFLIGHT ERROR: {err}", "SOURCE DETAILS", str(getattr(err, "source_detail", nbap_source_error(err))),
+                      "SCHEDULE AUDIT", *[json.dumps(r, sort_keys=True) for r in getattr(err, "schedule_audit", [])],
                       "ROSTER AUDIT", *[json.dumps(r, sort_keys=True) for r in getattr(err, "roster_audit", [])],
                       "PROVIDER COOLDOWNS", *(cooldowns or ["None"]),
                       "No player teams, rosters or matchups were guessed. No source error changes model probabilities."])
+
+
+def nbap_scan_error_report(err, date_key, stage):
+    report = nbap_preflight_debug(err, date_key).replace("PROPIQ NBA POINTS DEBUGGER", "PROPIQ NBA SCANNER DEBUGGER", 1)
+    report = report.replace("PREFLIGHT ERROR:", "FETCH/SCAN ERROR:", 1)
+    outcome = "Analysis completed; prediction capture failed. Displayed recommendations are unchanged." if stage == "Prediction capture" else "Scan stopped before producing recommendations. A loading failure is not a no-picks result."
+    return report + f"\nSCANNER STAGE: {stage}\nScanner recovery: nba-scan-recovery-v1\n{outcome}"
+
+
+def nbap_retry_scanner(date_key, failed_teams):
+    nbap_retry_rosters(date_key, failed_teams)
+    st.session_state.nbap_scan_retry = True
 
 
 def nbap_pair(value):
@@ -9288,6 +9331,7 @@ def nbap_scan(props, directory, direction, reduced, prepare=None, progress=None)
     if progress:
         progress(1.0)
     return {"version": NBA_POINTS_MODEL_VERSION, "results": results, "audit": audit, "warnings": directory["warnings"],
+            "schedule_audit": directory.get("schedule_audit", []),
             "captured": len(props), "matched": len(matched), "generated": pd.Timestamp.now(tz="UTC").isoformat()}
 
 
@@ -9320,21 +9364,40 @@ def render_nbap_scanner():
     direction = a.selectbox("Direction", ["Both sides", "Over", "Under"], key="nbap_scan_side", format_func=lambda value: "Both" if value == "Both sides" else value)
     reduced = b.checkbox("Include reduced-payout lines", key="nbap_scan_reduced")
     filters = (direction, reduced)
-    if st.button("Scan NBA points", key="nbap_scan_button", type="primary", use_container_width=True):
+    requested = st.button("Scan NBA points", key="nbap_scan_button", type="primary", use_container_width=True)
+    retry = st.session_state.pop("nbap_scan_retry", False)
+    if requested or retry:
         st.session_state.pop("nbap_scan", None)
+        st.session_state.pop("nbap_scan_error", None)
+        stage, date_key = "Schedule and rosters", _cache_date()
+        progress = None
         try:
             with st.spinner("Loading NBA quotes and verified regular-season games..."):
+                directory = nbap_directory(date_key)
+                stage = "PrizePicks quotes"
                 props = fetch_all_pp_props("NBA")
-                directory = nbap_directory(_cache_date())
+                stage = "Player analysis"
                 progress = st.progress(0.0)
                 scan = nbap_scan(props, directory, direction, reduced, progress=progress.progress)
-                progress.empty()
                 scan["filters"] = filters
                 st.session_state.nbap_scan = scan
+                stage = "Prediction capture"
                 nbap_capture(scan["results"], "edge_scanner")
         except Exception as err:
-            st.error(f"NBA scan unavailable: {err}")
-            st.code(f"PROPIQ NBA SCANNER DEBUGGER\n{NBA_POINTS_MODEL_VERSION}\nFETCH/SCAN ERROR: {err}", language=None)
+            st.session_state.nbap_scan_error = {"message": str(err), "stage": stage, "date": date_key,
+                "failed_teams": [r["team_id"] for r in getattr(err, "roster_audit", []) if r.get("error")],
+                "report": nbap_scan_error_report(err, date_key, stage)}
+        finally:
+            if progress is not None:
+                progress.empty()
+    failure = st.session_state.get("nbap_scan_error")
+    if failure:
+        st.error(f"NBA scan unavailable during {failure['stage'].lower()}: {failure['message']}")
+        with st.expander("Scanner loading debugger - copy report", expanded=True):
+            st.code(failure["report"], language=None)
+            st.download_button("Download scanner loading report", failure["report"], "nba-scanner-loading-debug.txt", key="nbap_scan_error_report")
+        if failure["stage"] == "Schedule and rosters":
+            st.button("Retry schedule and rosters", key="nbap_scan_retry_sources", on_click=nbap_retry_scanner, args=(failure["date"], failure["failed_teams"]))
     scan = st.session_state.get("nbap_scan")
     if not scan:
         return
@@ -9361,11 +9424,13 @@ def render_nbap_scanner():
                 st.button("Open analyzer", icon=":material/arrow_forward:", key=f"nbap_open_{index}", on_click=nbap_open_result, args=(result,), use_container_width=True)
                 nbap_render_result(result, f"nbap_scan_{index}")
     with st.expander("Scanner coverage and debugger - copy report"):
+        import json
         report = "\n".join(["PROPIQ NBA SCANNER DEBUGGER", scan["version"], scan["generated"], f"Filters: {scan['filters']}", f"Display order: {order}",
                             f"Quotes: {scan['captured']} | Matches: {scan['matched']} | Side evaluations: {len(scan['results'])} | Displayed: {len(visible)}",
                             "Sides and alternate lines from the same player/game are correlated evaluations, not independent outcomes.",
                             "", "DISPLAYED ORDER", "Rank | Player | Score | Action | Exact prop",
                             *[f"{i + 1} | {r['player']} | {int(round(r['score']))} | {r['action']} | Points {r['side']} {r['line']:g}" for i, r in enumerate(board_items)],
+                            "", "SCHEDULE AUDIT", *[json.dumps(row, sort_keys=True) for row in scan.get("schedule_audit", [])],
                             "", "COVERAGE / EXCLUSIONS", *scan["warnings"], *scan["audit"], "", "CANDIDATE MODEL DETAILS", *[nbap_debug(r) for r in scan["results"]]])
         st.code(report, language=None)
         st.download_button("Download scanner debugger", report, "nba-scanner-debug.txt", key="nbap_scan_debug_download")
