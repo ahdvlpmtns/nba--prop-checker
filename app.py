@@ -7438,14 +7438,81 @@ def nbap_market(value):
     return "Points" if re.sub(r"\s+", " ", str(value).strip().lower()) in ("points", "pts") else None
 
 
+@st.cache_resource(show_spinner=False)
+def nbap_access_state():
+    import threading
+    return {"lock": threading.Lock(), "blocked": {}}
+
+
+def nbap_source_error(err):
+    response = getattr(err, "response", None)
+    status = getattr(err, "provider_status", None) or getattr(response, "status_code", None)
+    if status is not None and status >= 400:
+        label = f"ESPN API {status}" if getattr(err, "provider_status", None) else f"HTTP {status}"
+    elif isinstance(err, requests.Timeout):
+        label = "Request timed out"
+    elif isinstance(err, requests.exceptions.SSLError):
+        label = "TLS connection failed"
+    elif isinstance(err, requests.ConnectionError):
+        label = "DNS lookup failed" if any(v in str(err).lower() for v in ("nameresolution", "getaddrinfo", "name or service not known", "nodename nor servname")) else "Network connection failed"
+    else:
+        label = type(err).__name__
+    return f"{label}: {str(err)[:350]}"
+
+
 @st.cache_data(ttl=300, show_spinner=False)
 def nbap_json(url):
-    response = requests.get(url, headers={"User-Agent": "PropIQ/1.0", "Accept": "application/json"}, timeout=8)
-    response.raise_for_status()
-    data = response.json()
-    if not isinstance(data, dict) or int(data.get("code", 200) or 200) >= 400:
-        raise ValueError("ESPN returned an invalid response")
-    return data
+    import time
+    from urllib.parse import urlsplit
+    host = urlsplit(url).hostname
+    access = nbap_access_state()
+    now = pd.Timestamp.now(tz="UTC")
+    with access["lock"]:
+        blocked = access["blocked"].get(host)
+        if blocked and now < pd.Timestamp(blocked["until"]):
+            err = requests.ConnectionError(f"ESPN request cooldown until {blocked['until']}; prior failure: {blocked['reason']}")
+            err.source_detail = str(err)
+            raise err
+        access["blocked"].pop(host, None)
+    for attempt in range(2):
+        response = None
+        try:
+            response = requests.get(url, headers={"User-Agent": "PropIQ/1.0", "Accept": "application/json", "Accept-Encoding": "gzip, deflate"}, timeout=(2, 4))
+            response.raise_for_status()
+            data = response.json()
+            if not isinstance(data, dict):
+                raise ValueError("ESPN returned an invalid response")
+            api_status = int(data.get("code", 200) or 200)
+            if api_status >= 400:
+                err = requests.HTTPError(f"ESPN API error code {api_status}: {url}", response=response)
+                err.provider_status = api_status
+                raise err
+            return data
+        except Exception as err:
+            status = getattr(err, "provider_status", None) or getattr(response, "status_code", None)
+            headers = getattr(response, "headers", {}) or {}
+            retryable = status in (408, 500, 502, 503, 504) or (status in (None, 200) and isinstance(err, (requests.ConnectionError, requests.Timeout, ValueError)) and not isinstance(err, requests.exceptions.SSLError))
+            if attempt == 0 and retryable and not headers.get("Retry-After"):
+                time.sleep(.2)
+                continue
+            detail = nbap_source_error(err)
+            err.source_detail = f"{url}\n{detail}\nAttempts: {attempt+1}"
+            delay = 120 if status in (401, 403) else 60 if status == 429 else 15
+            if headers.get("Retry-After"):
+                try:
+                    raw = headers["Retry-After"]
+                    if str(raw).isdigit():
+                        delay = max(delay, min(3600, int(raw)))
+                    else:
+                        from email.utils import parsedate_to_datetime
+                        seconds = (pd.Timestamp(parsedate_to_datetime(raw))-pd.Timestamp.now(tz="UTC")).total_seconds()
+                        delay = max(delay, min(3600, int(seconds)))
+                except (TypeError, ValueError, OverflowError):
+                    pass
+            if status in (401, 403, 429) or headers.get("Retry-After") or isinstance(err, (requests.ConnectionError, requests.Timeout)):
+                with access["lock"]:
+                    access["blocked"][host] = {"until": (pd.Timestamp.now(tz="UTC")+pd.Timedelta(seconds=delay)).isoformat(), "reason": detail}
+            raise
 
 
 def nbap_parse_games(payload, now):
@@ -7479,32 +7546,63 @@ def nbap_parse_games(payload, now):
 @st.cache_data(ttl=600, show_spinner=False)
 def nbap_board(date_key):
     import concurrent.futures
+    import threading
     now = pd.Timestamp.now(tz="UTC")
+    stopped = threading.Event()
     dates = [(pd.Timestamp(date_key) + pd.Timedelta(days=i)).strftime("%Y%m%d") for i in range(15)]
     def fetch(day):
+        if stopped.is_set():
+            return [], f"Schedule {day}: request withheld after provider/network failure", False
         try:
-            return nbap_parse_games(nbap_json(f"{NBAP_ESPN}/scoreboard?dates={day}&limit=1000"), now), ""
+            payload = nbap_json(f"{NBAP_ESPN}/scoreboard?dates={day}&limit=1000")
+            if not isinstance(payload.get("events"), list):
+                raise ValueError("ESPN scoreboard is missing its events array")
+            return nbap_parse_games(payload, now), "", True
         except Exception as err:
-            return [], f"Schedule {day}: {type(err).__name__}"
-    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            if isinstance(err, (requests.ConnectionError, requests.Timeout)) or (getattr(err, "provider_status", None) or getattr(getattr(err, "response", None), "status_code", None)) in (401, 403, 429):
+                stopped.set()
+            return [], f"Schedule {day}: {nbap_source_error(err)}", False
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         batches = list(pool.map(fetch, dates))
-    unique = {(g["game_id"], g["team_id"]): g for batch, _ in batches for g in batch}
-    return {"games": sorted(unique.values(), key=lambda g: g["kickoff"]), "warnings": [w for _, w in batches if w]}
+    warnings = [w for _, w, _ in batches if w]
+    if not any(ok for _, _, ok in batches):
+        err = ValueError("NBA schedule unavailable; no dates could be verified")
+        err.source_detail = "\n".join(warnings)
+        raise err
+    unique = {(g["game_id"], g["team_id"]): g for batch, _, _ in batches for g in batch}
+    return {"games": sorted(unique.values(), key=lambda g: g["kickoff"]), "warnings": warnings}
 
 
 @st.cache_data(ttl=900, show_spinner=False)
 def nbap_roster(team_id, date_key):
     data = nbap_json(f"{NBAP_ESPN}/teams/{team_id}/roster")
-    team = data.get("team", {})
+    return nbap_parse_roster(data, team_id, date_key)
+
+
+def nbap_parse_roster(data, team_id, date_key):
+    team = data.get("team") or {}
     if str(team.get("id")) != str(team_id):
         raise ValueError("Roster team identity unavailable")
+    if (data.get("season") or {}).get("year") != nbap_season(date_key)[0]:
+        raise ValueError("Roster season does not match the current NBA season")
+    groups = data.get("athletes")
+    if not isinstance(groups, list):
+        raise ValueError("Roster athletes array unavailable")
     found = []
-    for group in data.get("athletes", []):
-        for athlete in group.get("items", [group]):
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        athletes = group.get("items") if isinstance(group.get("items"), list) else [group]
+        for athlete in athletes:
+            if not isinstance(athlete, dict):
+                continue
+            own = athlete.get("team") or {}
+            if own.get("id") and str(own["id"]) != str(team_id):
+                continue
             if athlete.get("id") and athlete.get("displayName"):
                 found.append({"name": athlete["displayName"], "espn_id": str(athlete["id"]), "team_id": str(team_id), "team": team.get("abbreviation", ""),
-                              "label": f"{athlete['displayName']} ({team.get('abbreviation', '')})", "image": athlete.get("headshot", {}).get("href", ""),
-                              "roster_status": str(athlete.get("status", {}).get("type", "unknown")).lower(), "injuries": athlete.get("injuries", [])})
+                              "label": f"{athlete['displayName']} ({team.get('abbreviation', '')})", "image": (athlete.get("headshot") or {}).get("href", ""),
+                              "roster_status": str((athlete.get("status") or {}).get("type", "unknown")).lower(), "injuries": athlete.get("injuries") or []})
     if not found:
         raise ValueError("Roster returned no athletes")
     return found
@@ -7513,22 +7611,58 @@ def nbap_roster(team_id, date_key):
 @st.cache_data(ttl=900, show_spinner=False)
 def nbap_directory(date_key):
     import concurrent.futures
+    import threading
     board = nbap_board(date_key)
+    stopped = threading.Event()
     def fetch(tid):
+        if stopped.is_set():
+            return [], {"team_id": str(tid), "error": "Request withheld after provider/network failure"}
         try:
-            return nbap_roster(str(tid), date_key), ""
+            return nbap_roster(str(tid), date_key), {"team_id": str(tid), "error": ""}
         except Exception as err:
-            return [], f"Roster {tid}: {type(err).__name__}"
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            if isinstance(err, (requests.ConnectionError, requests.Timeout)) or (getattr(err, "provider_status", None) or getattr(getattr(err, "response", None), "status_code", None)) in (401, 403, 429):
+                stopped.set()
+            return [], {"team_id": str(tid), "error": nbap_source_error(err), "detail": getattr(err, "source_detail", ""), "url": f"{NBAP_ESPN}/teams/{tid}/roster"}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         batches = list(pool.map(fetch, range(1, 31)))
     players = [p for batch, _ in batches for p in batch]
     counts = {}
     for p in players:
         counts[p["espn_id"]] = counts.get(p["espn_id"], 0) + 1
-    if not players:
-        raise ValueError("NBA rosters unavailable; identity cannot be verified")
-    return {"players": [p for p in players if counts[p["espn_id"]] == 1], "games": board["games"],
-            "warnings": board["warnings"] + [w for _, w in batches if w] + (["Duplicate roster identities excluded"] if any(n > 1 for n in counts.values()) else [])}
+    unique_players = [p for p in players if counts[p["espn_id"]] == 1]
+    if not unique_players:
+        err = ValueError("NBA rosters unavailable; identity cannot be verified")
+        err.roster_audit = [{**r, "error": r["error"] or "No unambiguous player identities remain"} for _, r in batches]
+        err.source_detail = "\n".join(f"Roster {r['team_id']}: {r['error']}\n{r.get('detail', '')}" for r in err.roster_audit)
+        raise err
+    return {"players": unique_players, "games": board["games"],
+            "roster_audit": [r for _, r in batches],
+            "warnings": board["warnings"] + [f"Roster {r['team_id']}: {r['error']}" for _, r in batches if r["error"]] + (["Duplicate roster identities excluded"] if any(n > 1 for n in counts.values()) else [])}
+
+
+def nbap_retry_rosters(date_key, failed_teams):
+    nbap_directory.clear(date_key)
+    nbap_board.clear(date_key)
+    for tid in failed_teams:
+        nbap_roster.clear(str(tid), date_key)
+        nbap_json.clear(f"{NBAP_ESPN}/teams/{tid}/roster")
+    for i in range(15):
+        day = (pd.Timestamp(date_key)+pd.Timedelta(days=i)).strftime("%Y%m%d")
+        nbap_json.clear(f"{NBAP_ESPN}/scoreboard?dates={day}&limit=1000")
+
+
+def nbap_preflight_debug(err, date_key):
+    import json
+    access = nbap_access_state()
+    with access["lock"]:
+        cooldowns = [f"{host}: retry after {row['until']} | {row['reason']}" for host, row in access["blocked"].items()]
+    return "\n".join(["PROPIQ NBA POINTS DEBUGGER", NBA_POINTS_MODEL_VERSION,
+                      "Loading pipeline: espn-recovery-v1",
+                      f"Generated UTC: {pd.Timestamp.now(tz='UTC').isoformat()}", f"Directory date: {date_key}",
+                      f"PREFLIGHT ERROR: {err}", "SOURCE DETAILS", str(getattr(err, "source_detail", nbap_source_error(err))),
+                      "ROSTER AUDIT", *[json.dumps(r, sort_keys=True) for r in getattr(err, "roster_audit", [])],
+                      "PROVIDER COOLDOWNS", *(cooldowns or ["None"]),
+                      "No player teams, rosters or matchups were guessed. No source error changes model probabilities."])
 
 
 def nbap_pair(value):
@@ -8983,12 +9117,17 @@ def render_nbap_analyzer():
             directory = nbap_directory(_cache_date())
     except Exception as err:
         st.error(f"NBA roster/schedule coverage unavailable: {err}")
-        st.code(f"PROPIQ NBA POINTS DEBUGGER\n{NBA_POINTS_MODEL_VERSION}\nPREFLIGHT ERROR: {err}", language=None)
-        st.button("Retry roster lookup", key="nbap_retry_rosters", on_click=nbap_directory.clear)
+        report = nbap_preflight_debug(err, _cache_date())
+        st.code(report, language=None)
+        st.download_button("Download NBA loading report", report, "nba-loading-debug.txt", key="nbap_roster_report")
+        failed = [r["team_id"] for r in getattr(err, "roster_audit", []) if r.get("error")]
+        st.button("Retry roster lookup", key="nbap_retry_rosters", on_click=nbap_retry_rosters, args=(_cache_date(), failed))
         return
     if directory["warnings"]:
         with st.expander("Data coverage"):
             st.code("\n".join(directory["warnings"]), language=None)
+            failed = [r["team_id"] for r in directory.get("roster_audit", []) if r.get("error")]
+            st.button("Retry source coverage", key="nbap_retry_coverage", on_click=nbap_retry_rosters, args=(_cache_date(), failed))
     jump = st.session_state.pop("nbap_jump", None)
     if jump:
         label = jump.get("label", jump.get("player", ""))
@@ -9249,18 +9388,24 @@ def hub_url(value, media=False):
 def hub_parse_games(payload):
     games = []
     for event in payload.get("events", []):
-        comp = (event.get("competitions") or [{}])[0]
-        sides = {c.get("homeAway"): c for c in comp.get("competitors", [])}
+        if not isinstance(event, dict):
+            continue
+        comps = event.get("competitions")
+        comp = comps[0] if isinstance(comps, list) and comps and isinstance(comps[0], dict) else {}
+        sides = {c.get("homeAway"): c for c in (comp.get("competitors") or []) if isinstance(c, dict)}
         if not all(s in sides for s in ("away", "home")):
             continue
-        status = (comp.get("status") or event.get("status") or {}).get("type", {})
+        status = (comp.get("status") or event.get("status") or {}).get("type") or {}
         start = pd.to_datetime(event.get("date"), utc=True, errors="coerce")
         if pd.isna(start):
             continue
-        game = {"id": str(event.get("id", "")), "start": start.isoformat(), "state": status.get("state", "pre"), "status": status.get("shortDetail") or status.get("description", "Scheduled"), "venue": comp.get("venue", {}).get("fullName", ""), "url": next((hub_url(link.get("href")) for link in event.get("links", []) if hub_url(link.get("href"))), "")}
+        game = {"id": str(event.get("id", "")), "start": start.isoformat(), "state": status.get("state", "pre"), "status": status.get("shortDetail") or status.get("description", "Scheduled"), "venue": (comp.get("venue") or {}).get("fullName", ""), "url": next((hub_url(link.get("href")) for link in (event.get("links") or []) if isinstance(link, dict) and hub_url(link.get("href"))), "")}
         for side in ("away", "home"):
-            row, team = sides[side], sides[side].get("team", {})
-            game[side] = {"name": team.get("abbreviation", "TBD"), "full_name": team.get("displayName", "TBD"), "logo": hub_url(team.get("logo"), media=True), "score": str(row.get("score", "")), "starter": next((p.get("athlete", {}).get("displayName", "") for p in row.get("probables", []) if p.get("name") == "probableStartingPitcher"), "")}
+            row, team = sides[side], sides[side].get("team") or {}
+            score = row.get("score", "")
+            if isinstance(score, dict):
+                score = score.get("displayValue", score.get("value", ""))
+            game[side] = {"name": team.get("abbreviation", "TBD"), "full_name": team.get("displayName", "TBD"), "logo": hub_url(team.get("logo"), media=True), "score": "" if score is None else str(score), "starter": next(((p.get("athlete") or {}).get("displayName", "") for p in (row.get("probables") or []) if isinstance(p, dict) and p.get("name") == "probableStartingPitcher"), "")}
         weather = event.get("weather") or comp.get("weather") or {}
         condition = str(weather.get("conditionId", ""))
         game["weather"] = condition if condition and not condition.isdigit() else ""
@@ -9271,39 +9416,175 @@ def hub_parse_games(payload):
 def hub_parse_news(payload):
     articles, seen = [], set()
     for item in payload.get("articles", []):
-        url = hub_url((item.get("links", {}).get("web") or {}).get("href"))
-        title = str(item.get("headline", "")).strip()
+        if not isinstance(item, dict):
+            continue
+        url = hub_url(((item.get("links") or {}).get("web") or {}).get("href"))
+        title = str(item.get("headline") or "").strip()
         if not title or not url or url in seen:
             continue
         seen.add(url)
-        photo = next((p for p in item.get("images", []) if hub_url(p.get("url"), media=True)), {})
+        photo = next((p for p in (item.get("images") or []) if isinstance(p, dict) and hub_url(p.get("url"), media=True)), {})
         articles.append({"title": title, "url": url, "published": item.get("published", ""), "image": hub_url(photo.get("url"), media=True),
                          "image_width":photo.get("width"), "image_height":photo.get("height"),
-                         "credit": str(photo.get("credit", "ESPN")), "athletes": [str(c.get("description", "")) for c in item.get("categories", []) if c.get("type") == "athlete"]})
+                         "credit": str(photo.get("credit", "ESPN")), "athletes": [str(c.get("description", "")) for c in (item.get("categories") or []) if isinstance(c, dict) and c.get("type") == "athlete"]})
     return sorted(articles, key=lambda a: str(a["published"]), reverse=True)[:12]
 
 
-@st.cache_data(ttl=120, show_spinner=False)
+@st.cache_resource(show_spinner=False)
+def hub_feed_cache():
+    import threading
+    return {"guard": threading.Lock(), "locks": {}, "good": {}, "failures": {}, "refresh": set()}
+
+
+def hub_failure(err, response=None):
+    status = getattr(err, "provider_status", None) or getattr(response, "status_code", None)
+    message = str(err)
+    if status is not None and status >= 400:
+        label = f"ESPN API {status}" if getattr(err, "provider_status", None) else f"HTTP {status}"
+    elif isinstance(err, requests.exceptions.SSLError):
+        label = "TLS connection failed"
+    elif isinstance(err, requests.Timeout):
+        label = "Request timed out"
+    elif isinstance(err, requests.ConnectionError):
+        label = "DNS lookup failed" if any(v in message.lower() for v in ("nameresolution", "getaddrinfo", "name or service not known", "nodename nor servname")) else "Network connection failed"
+    elif isinstance(err, ValueError):
+        label = "Invalid ESPN response"
+    else:
+        label = type(err).__name__
+    delay = 120 if status in (401, 403) else 60 if status == 429 else 15
+    if (getattr(response, "headers", {}) or {}).get("Retry-After"):
+        try:
+            raw = (getattr(response, "headers", {}) or {}).get("Retry-After", "")
+            if str(raw).isdigit():
+                delay = max(delay, min(3600, int(raw)))
+            elif raw:
+                from email.utils import parsedate_to_datetime
+                delay = max(delay, min(3600, int((pd.Timestamp(parsedate_to_datetime(raw))-pd.Timestamp.now(tz="UTC")).total_seconds())))
+        except (TypeError, ValueError, OverflowError):
+            pass
+    return {"label": label, "detail": message[:350] or label, "status": status, "cooldown_seconds": delay}
+
+
+def hub_request(sport, kind, day):
+    import time
+    url = "https://site.api.espn.com/apis/site/v2/sports/" + HUB_SPORTS[sport] + "/" + kind
+    params = {"dates": pd.Timestamp(day).strftime("%Y%m%d"), "limit": 100} if kind == "scoreboard" else {"limit": 12}
+    audit = []
+    for attempt in range(2):
+        response, start = None, time.monotonic()
+        try:
+            if sport == "cfb" and kind == "scoreboard":
+                payload = cfb_scoreboard(params["dates"])
+            else:
+                response = requests.get(url, params=params, headers={"User-Agent": "PropIQ/1.0", "Accept": "application/json", "Accept-Encoding": "gzip, deflate"}, timeout=(2, 4))
+                response.raise_for_status()
+                payload = response.json()
+            field = "events" if kind == "scoreboard" else "articles"
+            if not isinstance(payload, dict):
+                raise ValueError(f"ESPN {kind} is not a JSON object")
+            if str(payload.get("code", "200")).isdigit() and int(payload.get("code", 200)) >= 400:
+                err = requests.HTTPError(f"ESPN API error code {payload['code']}: {url}", response=response)
+                err.provider_status = int(payload["code"])
+                raise err
+            if not isinstance(payload.get(field), list):
+                raise ValueError(f"ESPN {kind} is missing its {field} array")
+            items = hub_parse_games(payload) if kind == "scoreboard" else hub_parse_news(payload)
+            if payload[field] and not items:
+                raise ValueError(f"ESPN {kind} returned {len(payload[field])} rows but none were usable")
+            audit.append({"attempt": attempt+1, "url": url, "params": params, "status": getattr(response, "status_code", 200), "seconds": round(time.monotonic()-start, 3), "outcome": "ok"})
+            return {"ok": True, "items": items, "fetched_at": pd.Timestamp.now(tz="UTC").isoformat(),
+                    "raw_rows": len(payload[field]), "usable_rows": len(items), "audit": audit,
+                    "warning": "; ".join(str(w) for w in (payload.get("warnings") or []))}
+        except Exception as err:
+            failure = hub_failure(err, response)
+            audit.append({"attempt": attempt+1, "url": url, "params": params, "status": failure["status"], "seconds": round(time.monotonic()-start, 3), "outcome": failure["label"], "detail": failure["detail"]})
+            retryable = failure["status"] in (408, 500, 502, 503, 504) or (failure["status"] in (None, 200) and isinstance(err, (requests.ConnectionError, requests.Timeout, ValueError)) and not isinstance(err, requests.exceptions.SSLError))
+            retry_after = (getattr(response, "headers", {}) or {}).get("Retry-After")
+            if attempt == 0 and retryable and not retry_after:
+                time.sleep(.2)
+                continue
+            return {"ok": False, **failure, "attempted_at": pd.Timestamp.now(tz="UTC").isoformat(), "audit": audit}
+
+
+def hub_source(sport, kind, day):
+    import copy
+    import threading
+    cache = hub_feed_cache()
+    key = (sport, kind, day if kind == "scoreboard" else "latest")
+    with cache["guard"]:
+        lock = cache["locks"].setdefault(key, threading.Lock())
+    # Single-flight per public feed, across sessions; workers never read session state.
+    with lock:
+        now = pd.Timestamp.now(tz="UTC")
+        with cache["guard"]:
+            good = copy.deepcopy(cache["good"].get(key))
+            failure = copy.deepcopy(cache["failures"].get(key))
+            refresh = key in cache["refresh"]
+            cache["refresh"].discard(key)
+        age = (now-pd.Timestamp(good["fetched_at"])).total_seconds() if good else float("inf")
+        if good and 0 <= age < 120 and not refresh and not failure:
+            return {**good, "state": "partial" if good.get("warning") else "fresh", "error": good.get("warning", ""), "from_cache": True}
+        if not failure or now >= pd.Timestamp(failure["retry_at"]):
+            result = hub_request(sport, kind, day)
+            if result["ok"]:
+                with cache["guard"]:
+                    cache["good"][key] = copy.deepcopy(result)
+                    cache["failures"].pop(key, None)
+                    for old_key, old in list(cache["good"].items()):
+                        if (now-pd.Timestamp(old["fetched_at"])).total_seconds() > 86400:
+                            cache["good"].pop(old_key, None)
+                return {**result, "state": "partial" if result.get("warning") else "fresh", "error": result.get("warning", ""), "from_cache": False}
+            failure = {**result, "retry_at": (pd.Timestamp(result["attempted_at"])+pd.Timedelta(seconds=result["cooldown_seconds"])).isoformat()}
+            with cache["guard"]:
+                cache["failures"][key] = copy.deepcopy(failure)
+        label = "ESPN schedule unavailable" if kind == "scoreboard" else "ESPN headlines unavailable"
+        public = {"state": "unavailable", "items": [], "fetched_at": None, "error": label,
+                  "failure": failure, "audit": failure["audit"], "from_cache": False}
+        age = (pd.Timestamp.now(tz="UTC")-pd.Timestamp(good["fetched_at"])).total_seconds() if good else float("inf")
+        if good and 0 <= age <= (1800 if kind == "scoreboard" else 86400):
+            public.update(items=good["items"], fetched_at=good["fetched_at"], state="stale", from_cache=True)
+        return public
+
+
 def hub_feed(sport, day):
     import concurrent.futures
     if sport not in HUB_SPORTS:
         raise ValueError("Unsupported hub sport")
-    base = "https://site.api.espn.com/apis/site/v2/sports/" + HUB_SPORTS[sport]
-    def fetch(kind):
-        try:
-            if sport == "cfb" and kind == "scoreboard":
-                payload = cfb_scoreboard(pd.Timestamp(day).strftime("%Y%m%d"))
-                return {"items": hub_parse_games(payload), "error": "; ".join(payload["warnings"])}
-            params = {"dates": pd.Timestamp(day).strftime("%Y%m%d"), "limit": 100} if kind == "scoreboard" else {"limit": 12}
-            response = requests.get(f"{base}/{kind}", params=params, timeout=8)
-            response.raise_for_status()
-            payload = response.json()
-            return {"items": hub_parse_games(payload) if kind == "scoreboard" else hub_parse_news(payload), "error": ""}
-        except Exception:
-            return {"items": [], "error": "ESPN schedule unavailable" if kind == "scoreboard" else "ESPN headlines unavailable"}
+    day = pd.Timestamp(day).date().isoformat()
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        games, news = list(pool.map(fetch, ["scoreboard", "news"]))
-    return {"games": games["items"], "news": news["items"], "errors": [r["error"] for r in (games, news) if r["error"]], "fetched": pd.Timestamp.now(tz="UTC").isoformat()}
+        games, news = list(pool.map(lambda kind: hub_source(sport, kind, day), ("scoreboard", "news")))
+    if games["state"] == "stale":
+        games["items"] = [{**game, "cached": True, "cached_at": games["fetched_at"]} for game in games["items"]]
+    return {"games": games["items"], "news": news["items"], "errors": [r["error"] for r in (games, news) if r["error"]],
+            "fetched": games.get("fetched_at") or "", "sources": {"scoreboard": games, "news": news}}
+
+
+def hub_feed_label(feed, kind):
+    source = (feed.get("sources") or {}).get(kind)
+    if not source:
+        return "ESPN / Updated " + hub_timestamp(feed.get("fetched"))
+    if source["state"] == "unavailable":
+        return "ESPN / Update unavailable"
+    prefix = "Cached ESPN / Last successful update " if source["state"] == "stale" else "ESPN / Updated "
+    return prefix + hub_timestamp(source.get("fetched_at"))
+
+
+def hub_debug(feeds, day):
+    import json
+    lines = ["PROPIQ HOME FEED DEBUGGER", "Loading pipeline: espn-recovery-v1", f"Generated UTC: {pd.Timestamp.now(tz='UTC').isoformat()}", f"Selected scoreboard day (Eastern): {day}",
+             "Public information only. These feeds do not change model probabilities.",
+             "At most two attempts; no immediate retries for access/rate limits. Refresh preserves cooldown and last-good data."]
+    for sport, feed in feeds.items():
+        lines += ["", sport.upper()]
+        if not feed.get("sources"):
+            lines += feed.get("errors", [])
+        for kind, source in (feed.get("sources") or {}).items():
+            lines += [f"{kind}: {source['state']} | displayed {len(source['items'])} | last success {source.get('fetched_at') or 'none'}"]
+            failure = source.get("failure") or {}
+            if failure:
+                lines += [f"Cause: {failure['label']}: {failure['detail']}", f"Attempted UTC: {failure['attempted_at']} | Retry after: {failure['retry_at']}"]
+            lines += [json.dumps(row, sort_keys=True) for row in source.get("audit", [])]
+    return "\n".join(lines)
 
 
 def hub_pick_mentions(articles, picks):
@@ -9345,16 +9626,19 @@ def hub_home_feeds(day):
     def load(sport):
         try:
             return hub_feed(sport, day)
-        except Exception:
-            return {"games":[], "news":[], "errors":["ESPN feed unavailable"], "fetched":pd.Timestamp.now(tz="UTC").isoformat()}
+        except Exception as err:
+            return {"games":[], "news":[], "errors":[f"ESPN feed unavailable: {type(err).__name__}: {str(err)[:160]}"], "fetched":""}
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         feeds = list(pool.map(load, ("nba", "nfl")))
     return dict(zip(("nba", "nfl"), feeds))
 
 
 def hub_refresh_home(day, sport):
-    for key in {"nba", "nfl", sport}:
-        hub_feed.clear(key, day)
+    cache = hub_feed_cache()
+    day = pd.Timestamp(day).date().isoformat()
+    with cache["guard"]:
+        for league in {"nba", "nfl", sport} & set(HUB_SPORTS):
+            cache["refresh"].update(((league, "scoreboard", day), (league, "news", "latest")))
 
 
 def hub_games_html(games):
@@ -9363,13 +9647,15 @@ def hub_games_html(games):
     cards = []
     for game in games:
         status = hub_timestamp(game["start"]).split(", ")[-1] if game["state"] == "pre" and game["status"].lower() not in ("postponed", "canceled", "cancelled", "delayed") else game["status"]
+        if game.get("cached"):
+            status = f"Cached {hub_timestamp(game.get('cached_at'))} / {game['status']}"
         teams = []
         for side in ("away", "home"):
             team = game[side]
             logo = f"<img src='{esc(team['logo'])}' alt='' loading='lazy'>" if team["logo"] else ""
             score = team["score"] if game["state"] in ("in", "post") else ""
             teams.append(f"<div class='hub-team'>{logo}<span title='{esc(team['full_name'])}'>{esc(team['name'])}</span><b>{esc(score)}</b></div>")
-        body = f"<span class='hub-game-status {'is-live' if game['state'] == 'in' else ''}'>{esc(status)}</span>{''.join(teams)}"
+        body = f"<span class='hub-game-status {'is-live' if game['state'] == 'in' and not game.get('cached') else ''}'>{esc(status)}</span>{''.join(teams)}"
         tag = f"a href='{esc(game['url'])}' target='_blank' rel='noopener noreferrer' aria-label='{esc(game['away']['full_name'] + ' at ' + game['home']['full_name'] + ' on ESPN')}'" if game["url"] else "div"
         cards.append(f"<{tag} class='hub-game'>{body}</{'a' if game['url'] else 'div'}>")
     return "<div class='hub-scores'>" + "".join(cards) + "</div>"
@@ -9432,23 +9718,29 @@ def render_sports_hub():
         feed = feeds[sport] if sport in feeds else hub_feed(sport, day)
     if feed["games"]:
         st.markdown(hub_games_html(feed["games"]), unsafe_allow_html=True)
-    elif not any("schedule" in error.lower() for error in feed["errors"]):
+    elif (feed.get("sources") or {}).get("scoreboard", {}).get("state") == "fresh" or (not feed.get("sources") and not any("schedule" in error.lower() for error in feed["errors"])):
         st.info(f"No {sport.upper()} games scheduled for {chosen.lower()} in the ESPN feed.")
-    st.caption(f"{sport.upper()} · ESPN · Updated {hub_timestamp(feed['fetched'])}")
+    st.caption(f"{sport.upper()} / {hub_feed_label(feed, 'scoreboard')}")
     errors = [f"{key.upper()}: {error}" for key, data in {**feeds, sport:feed}.items() for error in data["errors"]]
     if errors:
-        st.warning(" · ".join(errors) + ". Research workspaces remain available.")
+        st.warning("Some ESPN scores or headlines could not be refreshed. Any cached content is labeled. Research workspaces remain available.")
+        with st.expander("Home feed diagnostics - copy report"):
+            report = hub_debug({**feeds, sport: feed}, day)
+            st.code(report, language=None)
+            st.download_button("Download Home feed report", report, "propiq-home-feeds.txt", key="hub_feed_report")
 
     with st.container(key="home_news_columns"):
         basketball, football = st.columns([1.8, 1], gap="large")
         with basketball:
             st.markdown("<div class='desk-section-title'><h2>Around the NBA</h2><span>Latest from ESPN</span></div>", unsafe_allow_html=True)
+            st.caption(hub_feed_label(feeds["nba"], "news"))
             if feeds["nba"]["news"]:
                 st.markdown(hub_news_html(feeds["nba"]["news"][:4], featured=True), unsafe_allow_html=True)
             else:
                 st.info("NBA headlines are unavailable. The NBA analyzer and scanner are still accessible above.")
         with football:
             st.markdown("<div class='desk-section-title football-title'><h2>Football desk</h2><span>NFL + College</span></div>", unsafe_allow_html=True)
+            st.caption(hub_feed_label(feeds["nfl"], "news"))
             with st.container(key="home_football_actions"):
                 st.button("NFL Edge", icon=":material/bolt:", key="hub_nfl_edge", use_container_width=True, on_click=hub_open_workspace, args=("nfl", "edge"))
             if feeds["nfl"]["news"]:
