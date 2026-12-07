@@ -8254,6 +8254,34 @@ def nbap_load_is_current(bundle, player, game, date_key):
     return pd.notna(created) and 0 <= (pd.Timestamp.now(tz="UTC") - created).total_seconds() < NBAP_LOAD_MAX_AGE_SECONDS
 
 
+def nbap_source_bundle(player, game, date_key, jobs):
+    if player["team_id"] != game["team_id"]:
+        raise ValueError("Player roster and scheduled team disagree")
+    return {"identity": nbap_source_identity(player, game, date_key), "created_at": pd.Timestamp.now(tz="UTC").isoformat(),
+            "request": {"player":player.get("name", player["espn_id"]), "player_id":player["espn_id"],
+                        "game_id":game["game_id"], "team_id":game["team_id"], "opponent_id":game["opponent_id"],
+                        "kickoff":game["kickoff"], "season":game["season"], "date_key":date_key},
+            "loaded": {}, "sources": {k: {"state":"queued", "detail":"Waiting", "retryable":True, "attempts":0} for k in jobs}}
+
+
+def nbap_finish_source(bundle, key, future, elapsed):
+    row = bundle["sources"][key]
+    try:
+        value = future.result()
+        row.update(nbap_source_status(key, value))
+        bundle["loaded"][key] = value
+        row.pop("error", None)
+        row.pop("error_detail", None)
+    except Exception as err:
+        retained = key in bundle["loaded"]
+        detail = str(getattr(err, "source_detail", ""))
+        row.update(state="partial" if retained else "failed", retryable=True, error=type(err).__name__,
+                   detail=(detail or f"Source request failed ({type(err).__name__})") + (" · earlier response retained" if retained else ""))
+        if detail:
+            row["error_detail"] = detail
+    row.update(checked_at=pd.Timestamp.now(tz="UTC").isoformat(), elapsed=round(elapsed, 2))
+
+
 def nbap_source_status(key, value):
     """A returned fallback is not equivalent to verified source coverage."""
     if key in ("current", "prior"):
@@ -8337,11 +8365,7 @@ def nbap_load_sources(player, game, date_key, previous=None, retry_keys=None, on
     else:
         if retry_keys is not None:
             raise ValueError("A previous source session is required for retry")
-        bundle = {"identity": nbap_source_identity(player, game, date_key), "created_at": pd.Timestamp.now(tz="UTC").isoformat(),
-                  "request": {"player":player.get("name", player["espn_id"]), "player_id":player["espn_id"],
-                              "game_id":game["game_id"], "team_id":game["team_id"], "opponent_id":game["opponent_id"],
-                              "kickoff":game["kickoff"], "season":game["season"], "date_key":date_key},
-                  "loaded": {}, "sources": {k: {"state":"queued", "detail":"Waiting", "retryable":True, "attempts":0} for k in jobs}}
+        bundle = nbap_source_bundle(player, game, date_key, jobs)
         keys = list(jobs)
     def notify():
         if on_update:
@@ -8363,22 +8387,7 @@ def nbap_load_sources(player, game, date_key, previous=None, retry_keys=None, on
         notify()
         for future in concurrent.futures.as_completed(futures):
             key = futures[future]
-            row = bundle["sources"][key]
-            try:
-                value = future.result()
-                status = nbap_source_status(key, value)
-                bundle["loaded"][key] = value
-                row.update(status)
-                row.pop("error", None)
-                row.pop("error_detail", None)
-            except Exception as err:
-                retained = key in bundle["loaded"]
-                detail = str(getattr(err, "source_detail", ""))
-                row.update(state="partial" if retained else "failed", retryable=True, error=type(err).__name__,
-                           detail=(detail or f"Source request failed ({type(err).__name__})") + (" · earlier response retained" if retained else ""))
-                if detail:
-                    row["error_detail"] = detail
-            row.update(checked_at=pd.Timestamp.now(tz="UTC").isoformat(), elapsed=round(time.monotonic() - started[key], 2))
+            nbap_finish_source(bundle, key, future, time.monotonic() - started[key])
             notify()
     return bundle
 
@@ -8405,6 +8414,54 @@ def nbap_snapshot_from_sources(player, game, bundle):
 @st.cache_data(ttl=600, show_spinner=False)
 def nbap_prepare(player, game, date_key):
     return nbap_snapshot_from_sources(player, game, nbap_load_sources(player, game, date_key))
+
+
+def nbap_prepare_scan_snapshots(players, date_key, progress=None):
+    """Fan shared source results into every matching player without duplicating requests."""
+    import concurrent.futures
+    import time
+
+    bundles, remaining, shared, snapshots = {}, {}, {}, {}
+
+    def finish_snapshot(identity):
+        bundle = bundles.pop(identity)
+        try:
+            snapshots[identity] = nbap_snapshot_from_sources(*players[identity], bundle)
+        except Exception as err:
+            snapshots[identity] = err
+
+    for identity, (player, game) in players.items():
+        try:
+            jobs = nbap_source_jobs(player, game, date_key)
+            bundles[identity] = nbap_source_bundle(player, game, date_key, jobs)
+        except Exception as err:
+            snapshots[identity] = err
+            continue
+        remaining[identity] = len(jobs)
+        if not jobs:
+            finish_snapshot(identity)
+        for key, (source, args) in jobs.items():
+            # Availability uses the roster object; normalize its identity for a stable key.
+            source_key = (source, (player["espn_id"], player["team_id"], date_key) if key == "availability" else args)
+            shared.setdefault(source_key, (source, args, []))[2].append((identity, key))
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        pending = {pool.submit(source, *args): (targets, time.monotonic())
+                   for source, args, targets in shared.values()}
+        for index, future in enumerate(concurrent.futures.as_completed(pending), 1):
+            targets, queued_at = pending.pop(future)
+            elapsed = time.monotonic() - queued_at
+            for identity, key in targets:
+                bundle = bundles[identity]
+                bundle["sources"][key]["attempts"] = 1
+                nbap_finish_source(bundle, key, future, elapsed)
+                remaining[identity] -= 1
+                if not remaining[identity]:
+                    finish_snapshot(identity)
+            if progress:
+                progress(.8 * index / max(1, len(shared)))
+
+    return snapshots, len(shared)
 
 
 def nbap_loading_html(bundle):
@@ -8868,12 +8925,13 @@ def nbap_replay_package(result):
     return {**package, "input_hash": digest}
 
 
-def nbap_replay_archive(result):
+def nbap_replay_archive(result, package=None):
     """Compress repetitive box-score inputs before storing them in the shared ledger."""
     import base64
     import json
     import zlib
-    package = nbap_replay_package(result)
+    if package is None:
+        package = nbap_replay_package(result)
     raw = json.dumps(package, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
     return {"schema": "nba-pregame-archive-v1", "codec": "zlib-base64", "model_version": result["version"],
             "input_hash": package["input_hash"], "payload": base64.b64encode(zlib.compress(raw)).decode("ascii")}
@@ -9031,6 +9089,7 @@ def nbap_decision_brief(result):
 def nbap_prediction_result(result):
     """Map a shared result to the existing prediction ledger schema."""
     game = result["snapshot"]["game"]
+    replay = nbap_replay_package(result)
     return {"sport": "NBA", "model_version": result["version"], "player": result["player"],
             "player_id": result["snapshot"]["player"]["espn_id"], "player_team": game["team"], "opp": game["opponent"],
             "stat": "Points", "line": result["line"], "side": result["side"], "adj": result["probability"] * 100,
@@ -9047,11 +9106,11 @@ def nbap_prediction_result(result):
             "role_anchor_sd": result.get("role_anchor_sd"),
             "sample_credit": result.get("sample_credit"), "latest_game_weight": result.get("latest_game_weight"),
             "latest_game_sensitivity": result.get("latest_game_sensitivity"),
-            "nba_health_context":result.get("health_context"), "nba_availability_report":nbap_replay_package(result)["snapshot"]["availability"],
+            "nba_health_context":result.get("health_context"), "nba_availability_report":replay["snapshot"]["availability"],
             "nba_minutes_sensitivity":result.get("minutes_sensitivity"),
             "nba_uncertainty_audit":result.get("uncertainty_audit"), "nba_source_audit":result["snapshot"].get("source_audit", {}),
             "evidence_warning_penalty":result.get("evidence_warning_penalty"),
-            "nba_replay_input": nbap_replay_archive(result),
+            "nba_replay_input": nbap_replay_archive(result, replay),
             "game_id": game["game_id"], "game_date": pd.Timestamp(game["kickoff"]).tz_convert("America/New_York").date().isoformat(),
             "game_datetime": game["kickoff"], "slate_source": "live" if result["line_verified"] else "manual_or_cached",
             "line_verification_required": not result["line_verified"], "odds_type": "goblin" if "reduced" in result["line_type"].lower() else "standard"}
@@ -9332,7 +9391,9 @@ def nbap_match_quote(prop, directory):
 
 def nbap_scan(props, directory, direction, reduced, prepare=None, progress=None):
     import concurrent.futures
-    prepare = prepare or nbap_prepare
+    import time
+
+    started = time.perf_counter()
     matched, audit, snapshots, unique = [], [], {}, set()
     for p in props:
         label = f"{p.get('player')} | {p.get('stat')} | {p.get('line')} | {p.get('projection_id', '')}"
@@ -9344,15 +9405,22 @@ def nbap_scan(props, directory, direction, reduced, prepare=None, progress=None)
         except Exception as err:
             audit.append(label + " | EXCLUDED | " + str(err))
     jobs = {(p["espn_id"], g["game_id"]): (p, g) for _, p, g, _ in matched}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-        futures = {pool.submit(prepare, p, g, _cache_date()): identity for identity, (p, g) in jobs.items()}
-        for index, future in enumerate(concurrent.futures.as_completed(futures)):
-            try:
-                snapshots[futures[future]] = future.result()
-            except Exception as err:
-                snapshots[futures[future]] = err
-            if progress:
-                progress(.8 * (index + 1) / max(1, len(futures)))
+    matched_at = time.perf_counter()
+    date_key = _cache_date()
+    if prepare is None:
+        snapshots, source_jobs = nbap_prepare_scan_snapshots(jobs, date_key, progress)
+    else:
+        source_jobs = None
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            futures = {pool.submit(prepare, p, g, date_key): identity for identity, (p, g) in jobs.items()}
+            for index, future in enumerate(concurrent.futures.as_completed(futures)):
+                try:
+                    snapshots[futures[future]] = future.result()
+                except Exception as err:
+                    snapshots[futures[future]] = err
+                if progress:
+                    progress(.8 * (index + 1) / max(1, len(futures)))
+    sources_at = time.perf_counter()
     results = []
     for index, (prop, player, game, label) in enumerate(matched):
         snapshot = snapshots[(player["espn_id"], game["game_id"])]
@@ -9380,6 +9448,9 @@ def nbap_scan(props, directory, direction, reduced, prepare=None, progress=None)
         progress(1.0)
     return {"version": NBA_POINTS_MODEL_VERSION, "results": results, "audit": audit, "warnings": directory["warnings"],
             "schedule_audit": directory.get("schedule_audit", []),
+            "player_games": len(jobs), "source_jobs": source_jobs,
+            "timings": {"Quote matching": matched_at - started, "Player inputs": sources_at - matched_at,
+                        "Model evaluation": time.perf_counter() - sources_at},
             "captured": len(props), "matched": len(matched), "generated": pd.Timestamp.now(tz="UTC").isoformat()}
 
 
@@ -9407,6 +9478,8 @@ def nbap_sort_candidates(results, order="Score: high to low"):
 
 
 def render_nbap_scanner():
+    import time
+
     render_workspace_heading("NBA", "Edge board", "Full-game points · Standard and reduced-payout lines")
     a, b = st.columns(2)
     direction = a.selectbox("Direction", ["Both sides", "Over", "Under"], key="nbap_scan_side", format_func=lambda value: "Both" if value == "Both sides" else value)
@@ -9418,19 +9491,28 @@ def render_nbap_scanner():
         st.session_state.pop("nbap_scan", None)
         st.session_state.pop("nbap_scan_error", None)
         stage, date_key = "Schedule and rosters", _cache_date()
+        started = time.perf_counter()
         progress = None
         try:
             with st.spinner("Loading NBA quotes and verified regular-season games..."):
                 directory = nbap_directory(date_key)
+                directory_at = time.perf_counter()
                 stage = "PrizePicks quotes"
                 props = fetch_all_pp_props("NBA")
+                quotes_at = time.perf_counter()
                 stage = "Player analysis"
                 progress = st.progress(0.0)
                 scan = nbap_scan(props, directory, direction, reduced, progress=progress.progress)
+                analysed_at = time.perf_counter()
+                scan["timings"] = {"Schedule and rosters": directory_at - started,
+                                   "PrizePicks quotes": quotes_at - directory_at,
+                                   **scan.get("timings", {})}
                 scan["filters"] = filters
                 st.session_state.nbap_scan = scan
                 stage = "Prediction capture"
                 nbap_capture(scan["results"], "edge_scanner")
+                finished = time.perf_counter()
+                scan["timings"].update({"Prediction capture": finished - analysed_at, "Total scan": finished - started})
         except Exception as err:
             st.session_state.nbap_scan_error = {"message": str(err), "stage": stage, "date": date_key,
                 "failed_teams": [r["team_id"] for r in getattr(err, "roster_audit", []) if r.get("error")],
@@ -9477,13 +9559,18 @@ def render_nbap_scanner():
                 nbap_render_result(result, f"nbap_scan_{index}")
     with st.expander("Scanner coverage and debugger - copy report"):
         import json
+        full_traces = st.checkbox("Include full player traces", key="nbap_scan_full_traces")
+        details = [nbap_debug(r) for r in scan["results"]] if full_traces else ["Full player traces not included."]
         report = "\n".join(["PROPIQ NBA SCANNER DEBUGGER", scan["version"], scan["generated"], f"Filters: {scan['filters']}", f"Display order: {order}",
                             f"Quotes: {scan['captured']} | Matches: {scan['matched']} | Side evaluations: {len(scan['results'])} | Displayed: {len(visible)}",
+                            "", "SCAN TIMING (seconds; after page startup, includes cache hits)",
+                            *[f"{name}: {seconds:.2f}" for name, seconds in scan.get("timings", {}).items()],
+                            f"Player-games: {scan.get('player_games', 'N/A')} | Unique source jobs including cache hits: {scan.get('source_jobs', 'N/A')}",
                             "Sides and alternate lines from the same player/game are correlated evaluations, not independent outcomes.",
                             "", "DISPLAYED ORDER", "Rank | Player | Score | Action | Exact prop",
                             *[f"{i + 1} | {r['player']} | {int(round(r['score']))} | {r['action']} | Points {r['side']} {r['line']:g}" for i, r in enumerate(board_items)],
                             "", "SCHEDULE AUDIT", *[json.dumps(row, sort_keys=True) for row in scan.get("schedule_audit", [])],
-                            "", "COVERAGE / EXCLUSIONS", *scan["warnings"], *scan["audit"], "", "CANDIDATE MODEL DETAILS", *[nbap_debug(r) for r in scan["results"]]])
+                            "", "COVERAGE / EXCLUSIONS", *scan["warnings"], *scan["audit"], "", "CANDIDATE MODEL DETAILS", *details])
         st.code(report, language=None)
         st.download_button("Download scanner debugger", report, "nba-scanner-debug.txt", key="nbap_scan_debug_download")
 
