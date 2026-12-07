@@ -6048,22 +6048,37 @@ def render_nfl_scanner():
     with c3:
         reduced = st.checkbox("Include reduced-payout lines", key="nfl_scan_reduced")
     settings = (market, direction, reduced)
-    if st.button("Scan NFL quarterbacks", type="primary", use_container_width=True):
+    if st.button("Scan NFL quarterbacks", key="nfl_scan_button", type="primary", use_container_width=True):
         st.session_state.pop("nfl_scan", None)
+        st.session_state.pop("nfl_scan_error", None)
+        st.session_state.pop("nfl_scan_empty", None)
         audit, results, seen = [], [], set()
-        schedule = None
+        stage, progress = "Schedule", None
         try:
             with st.spinner("Loading PrizePicks NFL board and quarterback data..."):
                 schedule = nfl_schedule(pd.Timestamp.now(tz="America/New_York").date().isoformat())
                 audit.append(nfl_schedule_debug(schedule))
                 if schedule["status"] == "error":
                     raise ValueError("NFL schedule could not be loaded from ESPN; retry schedule loading")
-                props, directory, games = fetch_all_pp_props("NFL"), nfl_directory(), schedule["games"]
+                games = schedule["games"]
                 seasons = {g["season"] for g in games}
                 if not seasons:
-                    raise ValueError("No verified upcoming regular-season/playoff games.")
+                    if schedule["status"] != "empty":
+                        raise ValueError("No verified upcoming games in the incomplete schedule.")
+                    st.session_state.nfl_scan_empty = schedule
+                    render_nfl_scan_empty(schedule)
+                    return
+                stage = "Rosters"
+                directory = nfl_directory()
+                if not directory["players"]:
+                    audit.extend(directory.get("warnings", []))
+                    raise ValueError("NFL rosters unavailable; quarterback identities could not be verified")
+                stage = "Game history"
                 data = nfl_history(max(seasons))
+                stage = "PrizePicks quotes"
+                props = fetch_all_pp_props("NFL")
             nfl_render_schedule_status(schedule, "nfl_scanner_schedule")
+            stage = "Player analysis"
             progress = st.progress(0)
             for i, prop in enumerate(props):
                 label = f"{prop.get('player')} | {prop.get('stat')} | {prop.get('line')}"
@@ -6103,16 +6118,32 @@ def render_nfl_scanner():
                 except Exception as err:
                     audit.append(f"{label} | EXCLUDED | {err}")
                 progress.progress((i + 1) / max(1, len(props)))
-            progress.empty()
-            nfl_capture(results, "edge_scanner")
             st.session_state.nfl_scan = {"settings": settings, "results": results, "audit": audit, "captured": len(props), "generated": pd.Timestamp.now(tz="UTC").isoformat(), "warnings": directory["warnings"] + data["warnings"] + schedule["warnings"]}
+            stage = "Prediction capture"
+            nfl_capture(results, "edge_scanner")
         except Exception as err:
-            st.error(f"NFL scanner unavailable: {err}")
-            st.code("\n".join(audit + [str(err)]), language=None)
-            if schedule and schedule["status"] in ("error", "partial"):
-                nfl_render_schedule_status(schedule, "nfl_scanner_schedule_failure")
+            outcome = ("Analysis completed; prediction capture failed." if stage == "Prediction capture"
+                       else "Scan stopped before producing recommendations. This is not a no-picks result.")
+            report = "\n".join(["PROPIQ NFL SCANNER DEBUGGER", NFL_MODEL_VERSION,
+                                f"SCANNER STAGE: {stage}", outcome, str(err), *audit])
+            st.session_state.nfl_scan_error = {"stage": stage, "message": str(err), "report": report}
+        finally:
+            if progress is not None:
+                progress.empty()
+    failure = st.session_state.get("nfl_scan_error")
+    if failure:
+        if failure["stage"] == "Prediction capture":
+            st.warning("NFL scan completed, but predictions could not be saved to the learning report.")
+        else:
+            label = "Live data unavailable" if failure["stage"] in ("Schedule", "Rosters", "Game history", "PrizePicks quotes") else "NFL scan stopped"
+            st.error(f"{label} ({failure['stage']}): {failure['message']}")
+        with st.expander("NFL scanner loading debugger", expanded=True):
+            st.code(failure["report"], language=None)
+            st.download_button("Download scanner loading report", failure["report"], "nfl-scanner-loading-debug.txt", key="nfl_scan_error_report")
     scan = st.session_state.get("nfl_scan")
     if not scan:
+        if st.session_state.get("nfl_scan_empty"):
+            render_nfl_scan_empty(st.session_state.nfl_scan_empty)
         return
     if scan["settings"] != settings:
         st.info("Filters changed. Run a new scan to apply them.")
@@ -6138,6 +6169,11 @@ def render_nfl_scanner():
         report = "PROPIQ NFL SCANNER DEBUGGER\n" + scan["generated"] + "\n" + NFL_MODEL_VERSION + "\n" + "\n".join(scan["warnings"] + scan["audit"])
         st.code(report, language=None)
         st.download_button("Download scanner debugger", report, "nfl-scanner-debug.txt", key="nfl_scan_debug")
+
+
+def render_nfl_scan_empty(schedule):
+    st.info(f"ESPN lists no upcoming NFL games from {schedule['start']} through {schedule['end']} (Eastern time).")
+    nfl_render_schedule_status(schedule, "nfl_scanner_schedule_empty")
 
 
 CFB_MODEL_VERSION = "cfb-qb-v2-workload-matchup-beta"
@@ -9392,7 +9428,11 @@ def render_nbap_scanner():
                 progress.empty()
     failure = st.session_state.get("nbap_scan_error")
     if failure:
-        st.error(f"NBA scan unavailable during {failure['stage'].lower()}: {failure['message']}")
+        if failure["stage"] == "Prediction capture":
+            st.warning("NBA scan completed, but predictions could not be saved to the learning report.")
+        else:
+            label = "Live data unavailable" if failure["stage"] in ("Schedule and rosters", "PrizePicks quotes") else "NBA scan stopped"
+            st.error(f"{label} ({failure['stage']}): {failure['message']}")
         with st.expander("Scanner loading debugger - copy report", expanded=True):
             st.code(failure["report"], language=None)
             st.download_button("Download scanner loading report", failure["report"], "nba-scanner-loading-debug.txt", key="nbap_scan_error_report")

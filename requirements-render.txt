@@ -1,0 +1,9 @@
+streamlit==1.50.0
+pandas==2.3.3
+numpy>=2,<2.3
+requests>=2.32,<3
+plotly>=5.24,<7
+groq>=0.30,<1
+nba-api>=1.10,<2
+pytz>=2025.2
+-r requirements-nfl-games.txt
