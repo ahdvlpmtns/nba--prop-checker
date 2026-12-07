@@ -4825,45 +4825,57 @@ def nfl_json(url):
 @st.cache_data(ttl=1800, show_spinner=False)
 def nfl_history(season):
     """Join weekly statistics to verified kickoff times; never infer a missing game date."""
-    import io
-    import concurrent.futures
-    schedule_response = requests.get("https://raw.githubusercontent.com/nflverse/nfldata/master/data/games.csv", timeout=20)
-    schedule_response.raise_for_status()
-    games = pd.read_csv(io.StringIO(schedule_response.text), dtype={"away_qb_id": str, "home_qb_id": str})
+    game_fields = {"game_id", "season", "week", "game_type", "gameday", "gametime", "home_team", "away_team",
+                   "home_qb_id", "away_qb_id", "home_score", "away_score"}
+    with requests.get("https://raw.githubusercontent.com/nflverse/nfldata/master/data/games.csv", timeout=20, stream=True) as response:
+        response.raise_for_status()
+        response.raw.decode_content = True
+        games = pd.read_csv(response.raw, usecols=lambda col: col in game_fields, dtype={"away_qb_id": str, "home_qb_id": str})
     dates = pd.to_datetime(games["gameday"].astype(str) + " " + games["gametime"].fillna(""), format="%Y-%m-%d %H:%M", errors="coerce")
     games["kickoff"] = dates.dt.tz_localize("America/New_York", ambiguous="NaT", nonexistent="NaT").dt.tz_convert("UTC")
 
-    def fetch_year(year):
-        url = f"https://github.com/nflverse/nflverse-data/releases/download/stats_player/stats_player_week_{year}.csv"
-        try:
-            response = requests.get(url, timeout=25)
-            if response.status_code == 404:
-                response = requests.get(f"https://github.com/nflverse/nflverse-data/releases/download/player_stats/player_stats_{year}.csv", timeout=25)
+    aliases = {"recent_team": "team", "sacks": "sacks_suffered", "rushing_attempts": "carries"}
+    required = {"player_id", "player_display_name", "season", "week", "season_type", "team", "attempts",
+                "completions", "passing_yards", "carries", "sacks_suffered"}
+    base_url = "https://github.com/nflverse/nflverse-data/releases/download"
+    lookup = pd.concat([games.assign(team=games["home_team"]), games.assign(team=games["away_team"])])
+    lookup = lookup[["season", "week", "game_type", "team", "game_id"]]
+
+    def read_year(url, allow_missing=False):
+        with requests.get(url, timeout=25, stream=True) as response:
+            if allow_missing and response.status_code == 404:
+                return None
             response.raise_for_status()
-            frame = pd.read_csv(io.StringIO(response.text), low_memory=False)
-            frame = frame.rename(columns={"recent_team": "team", "opponent": "opponent_team", "sacks": "sacks_suffered", "rushing_attempts": "carries"})
-            required = {"player_id", "player_display_name", "season", "week", "season_type", "team", "attempts", "completions", "passing_yards", "carries", "sacks_suffered"}
+            response.raw.decode_content = True
+            return pd.read_csv(response.raw, usecols=lambda col: col == "game_id" or aliases.get(col, col) in required,
+                               dtype={"player_id": str})
+
+    def fetch_year(year):
+        try:
+            frame = read_year(f"{base_url}/stats_player/stats_player_week_{year}.csv", allow_missing=True)
+            if frame is None:
+                frame = read_year(f"{base_url}/player_stats/player_stats_{year}.csv")
+            frame = frame.rename(columns={old: new for old, new in aliases.items() if new not in frame.columns})
             if not required.issubset(frame.columns):
                 raise ValueError("Unexpected NFL weekly-stat schema")
+            frame = frame.loc[:, frame.columns.isin(required | {"game_id"})]
             if "game_id" not in frame:
-                lookup = pd.concat([games.assign(team=games["home_team"]), games.assign(team=games["away_team"])])
-                frame = frame.merge(lookup[["season", "week", "game_type", "team", "game_id"]], left_on=["season", "week", "season_type", "team"], right_on=["season", "week", "game_type", "team"], validate="many_to_one")
+                frame = frame.merge(lookup, left_on=["season", "week", "season_type", "team"], right_on=["season", "week", "game_type", "team"], validate="many_to_one")
             return frame, ""
         except Exception as err:
             return pd.DataFrame(), f"{year} statistics unavailable: {type(err).__name__}"
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-        fetched = list(pool.map(fetch_year, [season, season - 1, season - 2]))
+    # Keep all players for team volume, without keeping three raw CSVs in memory.
+    fetched = [fetch_year(year) for year in (season, season - 1, season - 2)]
     frames = [frame for frame, _ in fetched if not frame.empty]
     if not frames:
         raise RuntimeError("NFL historical statistics could not be loaded.")
     stats = pd.concat(frames, ignore_index=True).drop_duplicates(["game_id", "player_id"])
     stats = stats.merge(games[["game_id", "kickoff", "home_team", "away_team", "home_qb_id", "away_qb_id", "home_score", "away_score"]], on="game_id", how="inner", validate="many_to_one")
     stats = stats.loc[stats["season_type"].isin(["REG", "POST"]) & stats["kickoff"].notna() & stats["home_score"].notna() & stats["away_score"].notna()].copy()
-    for col in ["team", "opponent_team", "home_team", "away_team"]:
-        if col in stats:
-            stats[col] = stats[col].map(nfl_team)
-    stats["opponent_team"] = stats.apply(lambda r: r.away_team if r.team == r.home_team else r.home_team, axis=1)
+    for col in ("team", "home_team", "away_team"):
+        stats[col] = stats[col].map(nfl_team)
+    stats["opponent_team"] = stats["away_team"].where(stats["team"] == stats["home_team"], stats["home_team"])
     stats["started"] = ((stats["team"] == stats["home_team"]) & (stats["player_id"] == stats["home_qb_id"])) | ((stats["team"] == stats["away_team"]) & (stats["player_id"] == stats["away_qb_id"]))
     for col in ["attempts", "completions", "passing_yards", "carries", "sacks_suffered"]:
         stats[col] = pd.to_numeric(stats[col], errors="coerce")
