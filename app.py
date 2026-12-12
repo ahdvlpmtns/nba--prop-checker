@@ -3993,6 +3993,7 @@ div[data-testid="stHorizontalBlock"]:has(.stat-card) > div[data-testid="stColumn
   --font-mono:'IBM Plex Mono',monospace; --shadow-sm:none; --shadow-md:0 8px 24px #0003;
   --shadow-lg:0 12px 36px #0004; --shadow-teal:none; --shadow-green:none; --shadow-red:none;
   --nav-height:68px; --v8-nav-height:68px;
+  --workspace-nav-inset:calc(var(--nav-height) + env(safe-area-inset-bottom)); --analysis-dock-height:62px;
   --safe-bottom:calc(var(--nav-height) + 20px + env(safe-area-inset-bottom));
   --v8-safe-bottom:var(--safe-bottom);
 }
@@ -4222,7 +4223,9 @@ div[class*="st-key-scan_candidate_"] .unified-decision-card {border:0 !important
   .st-key-workspace_navigation button {justify-content:flex-start !important;min-height:50px !important;padding-left:14px !important;}
 }
 @media(max-width:768px) {
-  [data-testid="stAppViewBlockContainer"],.block-container {padding:8px 16px var(--safe-bottom) !important;width:100% !important;max-width:100% !important;margin:0 !important;}
+  [data-testid="stMain"] {height:calc(100dvh - var(--workspace-nav-inset)) !important;scroll-padding-bottom:16px;}
+  [data-testid="stMain"]:has(:is(.st-key-nbap_analyze_action,.st-key-mlb_analyze,[class*="st-key-analysis_dock_"])) {height:calc(100dvh - var(--workspace-nav-inset) - var(--analysis-dock-height)) !important;}
+  [data-testid="stAppViewBlockContainer"],.block-container {padding:8px 16px 24px !important;width:100% !important;max-width:100% !important;margin:0 !important;}
   [data-testid="stVerticalBlock"] {gap:12px;}
   .pl-header {min-height:56px !important;margin-bottom:4px !important;padding:8px 0 !important;}
   .pl-icon,.pl-sub,.pl-live-status {display:none !important;}.pl-logo {font-size:32px !important;}
@@ -4265,9 +4268,17 @@ div[class*="st-key-scan_candidate_"] .unified-decision-card {border:0 !important
   .candidate-call>strong {font-size:18px;}.candidate-call>span {font-size:13px;}.candidate-call>b {margin:0 0 0 auto;font-size:12px;}
   .st-key-nbap_market_controls [data-testid="stHorizontalBlock"] {display:grid !important;grid-template-columns:1fr 1fr !important;}
   .st-key-nbap_market_controls [data-testid="stColumn"] {width:100% !important;min-width:0 !important;}
-  .st-key-nbap_analyze_action,.st-key-mlb_analyze {bottom:calc(var(--nav-height) + env(safe-area-inset-bottom) + 4px) !important;}
-  body:has(input[type="number"]:focus,input[role="combobox"][aria-expanded="true"]) .st-key-nbap_analyze_action,body:has(input[type="number"]:focus,input[role="combobox"][aria-expanded="true"]) .st-key-mlb_analyze {position:static !important;}
+  :is(.st-key-nbap_analyze_action,.st-key-mlb_analyze,[class*="st-key-analysis_dock_"]) {position:fixed !important;left:0;right:0;bottom:var(--workspace-nav-inset) !important;width:100% !important;height:var(--analysis-dock-height);z-index:31;background:var(--bg);border-top:1px solid var(--border);padding:8px 16px !important;}
+  body:has(input[role="combobox"][aria-expanded="true"]) [data-testid="stMain"] {height:100dvh !important;}
+  body:has(input[type="number"]:focus,input[type="text"]:not([role="combobox"]):focus) [data-testid="stMain"]:has(:is(.st-key-nbap_analyze_action,.st-key-mlb_analyze,[class*="st-key-analysis_dock_"])) {height:calc(100dvh - var(--workspace-nav-inset)) !important;}
+  body:has(input[type="number"]:focus,input[type="text"]:not([role="combobox"]):focus,input[role="combobox"][aria-expanded="true"]) :is(.st-key-nbap_analyze_action,.st-key-mlb_analyze,[class*="st-key-analysis_dock_"]) {position:static !important;height:auto;padding:8px 0 !important;}
+  .st-key-learning_filter_controls [data-testid="stHorizontalBlock"] {display:grid !important;grid-template-columns:minmax(0,1fr) !important;gap:10px !important;}
+  .st-key-learning_filter_controls [data-testid="stColumn"] {width:100% !important;min-width:0 !important;}
 }
+
+.edge-scan-state {display:flex;align-items:center;gap:9px;min-height:38px;border-bottom:1px solid var(--border);color:var(--text2);font:14px/1.4 var(--font-body);}
+.edge-scan-state::before {content:"";width:7px;height:7px;flex:none;border-radius:50%;background:var(--text3);}
+.edge-scan-state.is-running::before,.edge-scan-state.is-complete::before {background:var(--accent);}
 
 /* Daily desk: NBA leads the page; football remains a first-class workspace. */
 .desk-masthead {display:flex;justify-content:space-between;align-items:center;gap:24px;padding:16px 0 22px;border-bottom:1px solid var(--border);}
@@ -4303,6 +4314,15 @@ div[class*="st-key-scan_candidate_"] .unified-decision-card {border:0 !important
 .st-key-hub_schedule_controls [data-baseweb="radio"]>div:last-child {padding-left:0;white-space:nowrap;}
 .st-key-hub_schedule_controls [data-baseweb="radio"] p {font-size:14px !important;white-space:nowrap;}
 .st-key-hub_workspace .hub-scores {gap:10px;padding:2px 1px 8px;}
+.hub-scoreboard-head {display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px;margin:2px 0 6px;}
+.hub-scoreboard-head>span {font:600 14px/1.4 var(--font-body);color:var(--text2);}
+.hub-score-controls {display:flex;gap:8px;}
+.hub-score-controls[hidden] {display:none;}
+.hub-score-step {display:grid;place-items:center;min-width:44px;min-height:44px;border:1px solid var(--border);border-radius:6px;background:var(--bg2);color:var(--text);cursor:pointer;}
+.hub-score-step:hover:not(:disabled) {border-color:var(--accent);}
+.hub-score-step:disabled {color:var(--text3);opacity:.45;cursor:default;}
+.hub-scores:focus-visible {outline:2px solid var(--accent);outline-offset:-2px;}
+[data-testid="stElementContainer"]:has(> iframe[srcdoc*="__propiqScoreRail"]) {display:none !important;}
 .st-key-hub_workspace .hub-game {flex-basis:166px;background:var(--bg2);border:1px solid var(--border);padding:12px;border-radius:6px;}
 .st-key-hub_workspace .hub-game:hover {border-color:var(--accent);}
 .hub-game-status {color:var(--text3);font-size:12px;min-height:24px;}
@@ -4429,6 +4449,8 @@ div[class*="st-key-research_inspector_"] [data-testid="stExpander"] {border-left
 @media(prefers-reduced-motion:reduce) {* {animation:none !important;scroll-behavior:auto !important;transition:none !important;}}
 @media(max-width:360px) {
   .st-key-nbap_market_controls [data-testid="stNumberInput"] button {width:32px !important;min-width:32px !important;padding:0 !important;}
+  .st-key-nbap_game [data-baseweb="select"] div[value] {font-size:15px !important;white-space:normal !important;}
+  .st-key-hub_workspace :is(.st-key-hub_actions,.st-key-home_football_shortcuts) [data-testid="stButton"] button {min-height:55px !important;}
 }
 
 </style>
@@ -5555,7 +5577,9 @@ def render_nflg_analyzer():
     st.session_state.nflg_quotes[selected] = {"home_odds": home_odds, "away_odds": away_odds, "book": book}
     tie_rule = st.checkbox("This is a full-game, two-way moneyline including overtime; a tie voids", key="nflg_tie_rule")
     request_key = (selected, game["kickoff"], home_odds, away_odds, book, tie_rule, NFLG_VERSION)
-    if st.button("Analyze matchup", icon=":material/query_stats:", type="primary", use_container_width=True, key="nflg_analyze"):
+    with st.container(key="analysis_dock_nflg"):
+        analyze = st.button("Analyze matchup", icon=":material/query_stats:", type="primary", use_container_width=True, key="nflg_analyze")
+    if analyze:
         st.session_state.pop("nflg_result", None)
         try:
             if (home_odds.strip() or away_odds.strip()) and not tie_rule:
@@ -5958,7 +5982,9 @@ def render_nfl_analyzer():
         st.info("No verified upcoming game found for this quarterback in the next ten days.")
     request_key = (selected, market, line, side, game["game_id"] if game else None)
     st.session_state.nfl_saved_inputs = {name: st.session_state[name] for name in ("nfl_player", "nfl_market_input", "nfl_line", "nfl_side", "nfl_selected_game") if name in st.session_state}
-    if st.button("Analyze quarterback", type="primary", use_container_width=True, disabled=not game or len(exact) != 1):
+    with st.container(key="analysis_dock_nfl"):
+        analyze = st.button("Analyze quarterback", type="primary", use_container_width=True, disabled=not game or len(exact) != 1)
+    if analyze:
         st.session_state.pop("nfl_result", None)
         try:
             with st.spinner("Loading game logs and quarterback context..."):
@@ -6738,7 +6764,9 @@ def render_cfb_analyzer():
     same = (handoff.get("label"), handoff.get("context", {}).get("game_id"), handoff.get("market"), handoff.get("line"), handoff.get("side")) == request_key
     if jump and same and handoff.get("snapshot") and handoff.get("version") == CFB_MODEL_VERSION:
         st.session_state.cfb_result = (request_key, handoff)
-    if st.button("Analyze quarterback", type="primary", use_container_width=True, disabled=game is None):
+    with st.container(key="analysis_dock_cfb"):
+        analyze = st.button("Analyze quarterback", type="primary", use_container_width=True, disabled=game is None)
+    if analyze:
         st.session_state.pop("cfb_result", None)
         try:
             with st.spinner("Loading college passing logs and matchup context..."):
@@ -7379,7 +7407,9 @@ def render_nbag_analyzer():
     st.session_state.nbag_quotes[selected] = {"home_odds": home, "away_odds": away, "book": book}
     ot = st.checkbox("These prices are for the full-game, two-way moneyline including overtime", key="nbag_ot_rule")
     request = (selected, game["kickoff"], home, away, book, ot, NBAG_VERSION)
-    if st.button("Analyze NBA matchup", icon=":material/query_stats:", type="primary", use_container_width=True, key="nbag_analyze"):
+    with st.container(key="analysis_dock_nbag"):
+        analyze = st.button("Analyze NBA matchup", icon=":material/query_stats:", type="primary", use_container_width=True, key="nbag_analyze")
+    if analyze:
         st.session_state.pop("nbag_result", None)
         try:
             import sklearn
@@ -8254,6 +8284,34 @@ def nbap_load_is_current(bundle, player, game, date_key):
     return pd.notna(created) and 0 <= (pd.Timestamp.now(tz="UTC") - created).total_seconds() < NBAP_LOAD_MAX_AGE_SECONDS
 
 
+def nbap_source_bundle(player, game, date_key, jobs):
+    if player["team_id"] != game["team_id"]:
+        raise ValueError("Player roster and scheduled team disagree")
+    return {"identity": nbap_source_identity(player, game, date_key), "created_at": pd.Timestamp.now(tz="UTC").isoformat(),
+            "request": {"player":player.get("name", player["espn_id"]), "player_id":player["espn_id"],
+                        "game_id":game["game_id"], "team_id":game["team_id"], "opponent_id":game["opponent_id"],
+                        "kickoff":game["kickoff"], "season":game["season"], "date_key":date_key},
+            "loaded": {}, "sources": {k: {"state":"queued", "detail":"Waiting", "retryable":True, "attempts":0} for k in jobs}}
+
+
+def nbap_finish_source(bundle, key, future, elapsed):
+    row = bundle["sources"][key]
+    try:
+        value = future.result()
+        row.update(nbap_source_status(key, value))
+        bundle["loaded"][key] = value
+        row.pop("error", None)
+        row.pop("error_detail", None)
+    except Exception as err:
+        retained = key in bundle["loaded"]
+        detail = str(getattr(err, "source_detail", ""))
+        row.update(state="partial" if retained else "failed", retryable=True, error=type(err).__name__,
+                   detail=(detail or f"Source request failed ({type(err).__name__})") + (" · earlier response retained" if retained else ""))
+        if detail:
+            row["error_detail"] = detail
+    row.update(checked_at=pd.Timestamp.now(tz="UTC").isoformat(), elapsed=round(elapsed, 2))
+
+
 def nbap_source_status(key, value):
     """A returned fallback is not equivalent to verified source coverage."""
     if key in ("current", "prior"):
@@ -8337,11 +8395,7 @@ def nbap_load_sources(player, game, date_key, previous=None, retry_keys=None, on
     else:
         if retry_keys is not None:
             raise ValueError("A previous source session is required for retry")
-        bundle = {"identity": nbap_source_identity(player, game, date_key), "created_at": pd.Timestamp.now(tz="UTC").isoformat(),
-                  "request": {"player":player.get("name", player["espn_id"]), "player_id":player["espn_id"],
-                              "game_id":game["game_id"], "team_id":game["team_id"], "opponent_id":game["opponent_id"],
-                              "kickoff":game["kickoff"], "season":game["season"], "date_key":date_key},
-                  "loaded": {}, "sources": {k: {"state":"queued", "detail":"Waiting", "retryable":True, "attempts":0} for k in jobs}}
+        bundle = nbap_source_bundle(player, game, date_key, jobs)
         keys = list(jobs)
     def notify():
         if on_update:
@@ -8363,22 +8417,7 @@ def nbap_load_sources(player, game, date_key, previous=None, retry_keys=None, on
         notify()
         for future in concurrent.futures.as_completed(futures):
             key = futures[future]
-            row = bundle["sources"][key]
-            try:
-                value = future.result()
-                status = nbap_source_status(key, value)
-                bundle["loaded"][key] = value
-                row.update(status)
-                row.pop("error", None)
-                row.pop("error_detail", None)
-            except Exception as err:
-                retained = key in bundle["loaded"]
-                detail = str(getattr(err, "source_detail", ""))
-                row.update(state="partial" if retained else "failed", retryable=True, error=type(err).__name__,
-                           detail=(detail or f"Source request failed ({type(err).__name__})") + (" · earlier response retained" if retained else ""))
-                if detail:
-                    row["error_detail"] = detail
-            row.update(checked_at=pd.Timestamp.now(tz="UTC").isoformat(), elapsed=round(time.monotonic() - started[key], 2))
+            nbap_finish_source(bundle, key, future, time.monotonic() - started[key])
             notify()
     return bundle
 
@@ -8405,6 +8444,54 @@ def nbap_snapshot_from_sources(player, game, bundle):
 @st.cache_data(ttl=600, show_spinner=False)
 def nbap_prepare(player, game, date_key):
     return nbap_snapshot_from_sources(player, game, nbap_load_sources(player, game, date_key))
+
+
+def nbap_prepare_scan_snapshots(players, date_key, progress=None):
+    """Fan shared source results into every matching player without duplicating requests."""
+    import concurrent.futures
+    import time
+
+    bundles, remaining, shared, snapshots = {}, {}, {}, {}
+
+    def finish_snapshot(identity):
+        bundle = bundles.pop(identity)
+        try:
+            snapshots[identity] = nbap_snapshot_from_sources(*players[identity], bundle)
+        except Exception as err:
+            snapshots[identity] = err
+
+    for identity, (player, game) in players.items():
+        try:
+            jobs = nbap_source_jobs(player, game, date_key)
+            bundles[identity] = nbap_source_bundle(player, game, date_key, jobs)
+        except Exception as err:
+            snapshots[identity] = err
+            continue
+        remaining[identity] = len(jobs)
+        if not jobs:
+            finish_snapshot(identity)
+        for key, (source, args) in jobs.items():
+            # Availability uses the roster object; normalize its identity for a stable key.
+            source_key = (source, (player["espn_id"], player["team_id"], date_key) if key == "availability" else args)
+            shared.setdefault(source_key, (source, args, []))[2].append((identity, key))
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        pending = {pool.submit(source, *args): (targets, time.monotonic())
+                   for source, args, targets in shared.values()}
+        for index, future in enumerate(concurrent.futures.as_completed(pending), 1):
+            targets, queued_at = pending.pop(future)
+            elapsed = time.monotonic() - queued_at
+            for identity, key in targets:
+                bundle = bundles[identity]
+                bundle["sources"][key]["attempts"] = 1
+                nbap_finish_source(bundle, key, future, elapsed)
+                remaining[identity] -= 1
+                if not remaining[identity]:
+                    finish_snapshot(identity)
+            if progress:
+                progress(.8 * index / max(1, len(shared)))
+
+    return snapshots, len(shared)
 
 
 def nbap_loading_html(bundle):
@@ -8868,12 +8955,13 @@ def nbap_replay_package(result):
     return {**package, "input_hash": digest}
 
 
-def nbap_replay_archive(result):
+def nbap_replay_archive(result, package=None):
     """Compress repetitive box-score inputs before storing them in the shared ledger."""
     import base64
     import json
     import zlib
-    package = nbap_replay_package(result)
+    if package is None:
+        package = nbap_replay_package(result)
     raw = json.dumps(package, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
     return {"schema": "nba-pregame-archive-v1", "codec": "zlib-base64", "model_version": result["version"],
             "input_hash": package["input_hash"], "payload": base64.b64encode(zlib.compress(raw)).decode("ascii")}
@@ -9031,6 +9119,7 @@ def nbap_decision_brief(result):
 def nbap_prediction_result(result):
     """Map a shared result to the existing prediction ledger schema."""
     game = result["snapshot"]["game"]
+    replay = nbap_replay_package(result)
     return {"sport": "NBA", "model_version": result["version"], "player": result["player"],
             "player_id": result["snapshot"]["player"]["espn_id"], "player_team": game["team"], "opp": game["opponent"],
             "stat": "Points", "line": result["line"], "side": result["side"], "adj": result["probability"] * 100,
@@ -9047,11 +9136,11 @@ def nbap_prediction_result(result):
             "role_anchor_sd": result.get("role_anchor_sd"),
             "sample_credit": result.get("sample_credit"), "latest_game_weight": result.get("latest_game_weight"),
             "latest_game_sensitivity": result.get("latest_game_sensitivity"),
-            "nba_health_context":result.get("health_context"), "nba_availability_report":nbap_replay_package(result)["snapshot"]["availability"],
+            "nba_health_context":result.get("health_context"), "nba_availability_report":replay["snapshot"]["availability"],
             "nba_minutes_sensitivity":result.get("minutes_sensitivity"),
             "nba_uncertainty_audit":result.get("uncertainty_audit"), "nba_source_audit":result["snapshot"].get("source_audit", {}),
             "evidence_warning_penalty":result.get("evidence_warning_penalty"),
-            "nba_replay_input": nbap_replay_archive(result),
+            "nba_replay_input": nbap_replay_archive(result, replay),
             "game_id": game["game_id"], "game_date": pd.Timestamp(game["kickoff"]).tz_convert("America/New_York").date().isoformat(),
             "game_datetime": game["kickoff"], "slate_source": "live" if result["line_verified"] else "manual_or_cached",
             "line_verification_required": not result["line_verified"], "odds_type": "goblin" if "reduced" in result["line_type"].lower() else "standard"}
@@ -9199,6 +9288,15 @@ def nbap_render_result(result, key):
         st.download_button("Download pregame inputs", json.dumps(nbap_replay_package(result), indent=2, allow_nan=False), "nba-pregame-inputs.json", key=f"{key}_inputs", mime="application/json")
 
 
+def nbap_game_option(game):
+    kickoff = pd.to_datetime(game.get("kickoff"), utc=True, errors="coerce")
+    if pd.isna(kickoff):
+        return f"{game['game_name']} / Time unavailable"
+    local = kickoff.tz_convert("America/New_York")
+    minute = f":{local.minute:02d}" if local.minute else ""
+    return f"{game['game_name']} · {local:%b} {local.day}, {local.hour % 12 or 12}{minute}{local:%p} ET"
+
+
 def render_nbap_analyzer():
     st.markdown("<div id='nba-analyzer-controls'></div>", unsafe_allow_html=True)
     render_navigation_scroll_target("nba-analyzer-controls")
@@ -9245,11 +9343,12 @@ def render_nbap_analyzer():
         line = a.number_input("Points line", value=None, min_value=0.0, max_value=100.0, step=.5, key="nbap_line")
         side = b.selectbox("Direction", ["Over", "Under"], key="nbap_side")
     games = [g for g in directory["games"] if g["team_id"] == player["team_id"] and pd.Timestamp(g["kickoff"]) > pd.Timestamp.now(tz="UTC")]
-    ids = [g["game_id"] for g in games]
+    games_by_id = {g["game_id"]: g for g in games}
+    ids = list(games_by_id)
     if st.session_state.get("nbap_game") not in ids:
         st.session_state.nbap_game = ids[0] if ids else None
-    gid = st.selectbox("Game", ids, key="nbap_game", format_func=lambda value: next(f"{g['game_name']} · {hub_timestamp(g['kickoff'])}" for g in games if g["game_id"] == value)) if ids else None
-    game = next((g for g in games if g["game_id"] == gid), None)
+    gid = st.selectbox("Game", ids, key="nbap_game", format_func=lambda value: nbap_game_option(games_by_id[value])) if ids else None
+    game = games_by_id.get(gid)
     if not game:
         st.info("No verified upcoming regular-season game for this roster. Preseason lines are excluded from this model.")
     request = (selected, gid, line, side)
@@ -9332,7 +9431,9 @@ def nbap_match_quote(prop, directory):
 
 def nbap_scan(props, directory, direction, reduced, prepare=None, progress=None):
     import concurrent.futures
-    prepare = prepare or nbap_prepare
+    import time
+
+    started = time.perf_counter()
     matched, audit, snapshots, unique = [], [], {}, set()
     for p in props:
         label = f"{p.get('player')} | {p.get('stat')} | {p.get('line')} | {p.get('projection_id', '')}"
@@ -9344,15 +9445,22 @@ def nbap_scan(props, directory, direction, reduced, prepare=None, progress=None)
         except Exception as err:
             audit.append(label + " | EXCLUDED | " + str(err))
     jobs = {(p["espn_id"], g["game_id"]): (p, g) for _, p, g, _ in matched}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-        futures = {pool.submit(prepare, p, g, _cache_date()): identity for identity, (p, g) in jobs.items()}
-        for index, future in enumerate(concurrent.futures.as_completed(futures)):
-            try:
-                snapshots[futures[future]] = future.result()
-            except Exception as err:
-                snapshots[futures[future]] = err
-            if progress:
-                progress(.8 * (index + 1) / max(1, len(futures)))
+    matched_at = time.perf_counter()
+    date_key = _cache_date()
+    if prepare is None:
+        snapshots, source_jobs = nbap_prepare_scan_snapshots(jobs, date_key, progress)
+    else:
+        source_jobs = None
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            futures = {pool.submit(prepare, p, g, date_key): identity for identity, (p, g) in jobs.items()}
+            for index, future in enumerate(concurrent.futures.as_completed(futures)):
+                try:
+                    snapshots[futures[future]] = future.result()
+                except Exception as err:
+                    snapshots[futures[future]] = err
+                if progress:
+                    progress(.8 * (index + 1) / max(1, len(futures)))
+    sources_at = time.perf_counter()
     results = []
     for index, (prop, player, game, label) in enumerate(matched):
         snapshot = snapshots[(player["espn_id"], game["game_id"])]
@@ -9380,6 +9488,9 @@ def nbap_scan(props, directory, direction, reduced, prepare=None, progress=None)
         progress(1.0)
     return {"version": NBA_POINTS_MODEL_VERSION, "results": results, "audit": audit, "warnings": directory["warnings"],
             "schedule_audit": directory.get("schedule_audit", []),
+            "player_games": len(jobs), "source_jobs": source_jobs,
+            "timings": {"Quote matching": matched_at - started, "Player inputs": sources_at - matched_at,
+                        "Model evaluation": time.perf_counter() - sources_at},
             "captured": len(props), "matched": len(matched), "generated": pd.Timestamp.now(tz="UTC").isoformat()}
 
 
@@ -9407,6 +9518,9 @@ def nbap_sort_candidates(results, order="Score: high to low"):
 
 
 def render_nbap_scanner():
+    from html import escape
+    import time
+
     render_workspace_heading("NBA", "Edge board", "Full-game points · Standard and reduced-payout lines")
     a, b = st.columns(2)
     direction = a.selectbox("Direction", ["Both sides", "Over", "Under"], key="nbap_scan_side", format_func=lambda value: "Both" if value == "Both sides" else value)
@@ -9414,23 +9528,38 @@ def render_nbap_scanner():
     filters = (direction, reduced)
     requested = st.button("Scan NBA points", key="nbap_scan_button", type="primary", use_container_width=True)
     retry = st.session_state.pop("nbap_scan_retry", False)
+    status = st.empty()
+
+    def show_status(message, state="idle"):
+        status.markdown(f"<div class='edge-scan-state is-{state}' role='status'>{escape(message)}</div>", unsafe_allow_html=True)
+
     if requested or retry:
+        show_status("Scanning NBA points", "running")
         st.session_state.pop("nbap_scan", None)
         st.session_state.pop("nbap_scan_error", None)
         stage, date_key = "Schedule and rosters", _cache_date()
+        started = time.perf_counter()
         progress = None
         try:
             with st.spinner("Loading NBA quotes and verified regular-season games..."):
                 directory = nbap_directory(date_key)
+                directory_at = time.perf_counter()
                 stage = "PrizePicks quotes"
                 props = fetch_all_pp_props("NBA")
+                quotes_at = time.perf_counter()
                 stage = "Player analysis"
                 progress = st.progress(0.0)
                 scan = nbap_scan(props, directory, direction, reduced, progress=progress.progress)
+                analysed_at = time.perf_counter()
+                scan["timings"] = {"Schedule and rosters": directory_at - started,
+                                   "PrizePicks quotes": quotes_at - directory_at,
+                                   **scan.get("timings", {})}
                 scan["filters"] = filters
                 st.session_state.nbap_scan = scan
                 stage = "Prediction capture"
                 nbap_capture(scan["results"], "edge_scanner")
+                finished = time.perf_counter()
+                scan["timings"].update({"Prediction capture": finished - analysed_at, "Total scan": finished - started})
         except Exception as err:
             st.session_state.nbap_scan_error = {"message": str(err), "stage": stage, "date": date_key,
                 "failed_teams": [r["team_id"] for r in getattr(err, "roster_audit", []) if r.get("error")],
@@ -9452,7 +9581,11 @@ def render_nbap_scanner():
             st.button("Retry schedule and rosters", key="nbap_scan_retry_sources", on_click=nbap_retry_scanner, args=(failure["date"], failure["failed_teams"]))
     scan = st.session_state.get("nbap_scan")
     if not scan:
+        show_status("Scan unavailable" if failure else "No scan yet")
         return
+    scan_at = pd.to_datetime(scan.get("generated"), utc=True, errors="coerce")
+    scan_stamp = scan_at.tz_convert("America/New_York").strftime("%b %d, %I:%M %p ET") if pd.notna(scan_at) else ""
+    show_status(f"Last scan: {scan_stamp}" if scan_stamp else "Scan complete", "complete")
     if scan["filters"] != filters:
         st.info("Filters changed. Run a fresh scan to apply them.")
     sort_col, audit_col = st.columns([2, 1])
@@ -9477,13 +9610,18 @@ def render_nbap_scanner():
                 nbap_render_result(result, f"nbap_scan_{index}")
     with st.expander("Scanner coverage and debugger - copy report"):
         import json
+        full_traces = st.checkbox("Include full player traces", key="nbap_scan_full_traces")
+        details = [nbap_debug(r) for r in scan["results"]] if full_traces else ["Full player traces not included."]
         report = "\n".join(["PROPIQ NBA SCANNER DEBUGGER", scan["version"], scan["generated"], f"Filters: {scan['filters']}", f"Display order: {order}",
                             f"Quotes: {scan['captured']} | Matches: {scan['matched']} | Side evaluations: {len(scan['results'])} | Displayed: {len(visible)}",
+                            "", "SCAN TIMING (seconds; after page startup, includes cache hits)",
+                            *[f"{name}: {seconds:.2f}" for name, seconds in scan.get("timings", {}).items()],
+                            f"Player-games: {scan.get('player_games', 'N/A')} | Unique source jobs including cache hits: {scan.get('source_jobs', 'N/A')}",
                             "Sides and alternate lines from the same player/game are correlated evaluations, not independent outcomes.",
                             "", "DISPLAYED ORDER", "Rank | Player | Score | Action | Exact prop",
                             *[f"{i + 1} | {r['player']} | {int(round(r['score']))} | {r['action']} | Points {r['side']} {r['line']:g}" for i, r in enumerate(board_items)],
                             "", "SCHEDULE AUDIT", *[json.dumps(row, sort_keys=True) for row in scan.get("schedule_audit", [])],
-                            "", "COVERAGE / EXCLUSIONS", *scan["warnings"], *scan["audit"], "", "CANDIDATE MODEL DETAILS", *[nbap_debug(r) for r in scan["results"]]])
+                            "", "COVERAGE / EXCLUSIONS", *scan["warnings"], *scan["audit"], "", "CANDIDATE MODEL DETAILS", *details])
         st.code(report, language=None)
         st.download_button("Download scanner debugger", report, "nba-scanner-debug.txt", key="nbap_scan_debug_download")
 
@@ -9775,7 +9913,52 @@ def hub_games_html(games):
         body = f"<span class='hub-game-status {'is-live' if game['state'] == 'in' and not game.get('cached') else ''}'>{esc(status)}</span>{''.join(teams)}"
         tag = f"a href='{esc(game['url'])}' target='_blank' rel='noopener noreferrer' aria-label='{esc(game['away']['full_name'] + ' at ' + game['home']['full_name'] + ' on ESPN')}'" if game["url"] else "div"
         cards.append(f"<{tag} class='hub-game'>{body}</{'a' if game['url'] else 'div'}>")
-    return "<div class='hub-scores'>" + "".join(cards) + "</div>"
+    return ("<section id='hub-scoreboard' aria-label='Scoreboard'><div class='hub-scoreboard-head'>"
+            "<span>Scoreboard</span><div class='hub-score-controls' hidden>"
+            "<button type='button' class='hub-score-step' data-step='-1' aria-label='Previous scores' title='Previous scores'>"
+            "<span aria-hidden='true'>&#8249;</span></button>"
+            "<button type='button' class='hub-score-step' data-step='1' aria-label='Next scores' title='Next scores'>"
+            "<span aria-hidden='true'>&#8250;</span></button></div></div>"
+            "<div class='hub-scores' role='region' aria-label='Game scores' tabindex='0'>"
+            + "".join(cards) + "</div></section>")
+
+
+def hub_wire_scoreboard():
+    import streamlit.components.v1 as components
+
+    components.html("""<script>
+    (() => {
+      const w=window.parent,board=w.document.getElementById('hub-scoreboard');
+      w.__propiqScoreRail?.();
+      const rail=board?.querySelector('.hub-scores'),controls=board?.querySelector('.hub-score-controls');
+      if(!rail || !controls) return;
+      const [previous,next]=controls.querySelectorAll('button');
+      const update=()=>{
+        const limit=rail.scrollWidth-rail.clientWidth;
+        controls.hidden=limit<=1;
+        previous.disabled=rail.scrollLeft<=1;
+        next.disabled=rail.scrollLeft>=limit-1;
+      };
+      const step=e=>{
+        const button=e.target.closest('button[data-step]');
+        if(!button || button.disabled) return;
+        const gap=parseFloat(w.getComputedStyle(rail).columnGap)||0;
+        const distance=(rail.firstElementChild?.getBoundingClientRect().width||rail.clientWidth)+gap;
+        rail.scrollBy({left:Number(button.dataset.step)*distance,
+          behavior:w.matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+      };
+      const observer=new ResizeObserver(update);
+      observer.observe(rail);
+      controls.addEventListener('click',step);
+      rail.addEventListener('scroll',update,{passive:true});
+      w.__propiqScoreRail=()=>{
+        observer.disconnect();
+        controls.removeEventListener('click',step);
+        rail.removeEventListener('scroll',update);
+      };
+      update();
+    })();
+    </script>""", height=0, width=0)
 
 
 def hub_news_html(articles, featured=False):
@@ -9835,6 +10018,7 @@ def render_sports_hub():
         feed = feeds[sport] if sport in feeds else hub_feed(sport, day)
     if feed["games"]:
         st.markdown(hub_games_html(feed["games"]), unsafe_allow_html=True)
+        hub_wire_scoreboard()
     elif (feed.get("sources") or {}).get("scoreboard", {}).get("state") == "fresh" or (not feed.get("sources") and not any("schedule" in error.lower() for error in feed["errors"])):
         st.info(f"No {sport.upper()} games scheduled for {chosen.lower()} in the ESPN feed.")
     st.caption(f"{sport.upper()} / {hub_feed_label(feed, 'scoreboard')}")
@@ -10916,24 +11100,48 @@ def load_model_predictions(limit: int = 2500, force: bool = False) -> list:
     """Load the shared model ledger and merge any unsaved session snapshots."""
     if not force and st.session_state.get("model_predictions_loaded"):
         return st.session_state.get("model_predictions", []) or []
-    server_rows = []
+    server_rows, total = [], None
+    cap = max(1, min(int(limit), 5000))
+    coverage = "session_only"
     try:
         sb = get_supabase_client()
         if sb:
             import requests as _req
-            response = _req.get(
-                f"{sb.url}/rest/v1/model_predictions"
-                f"?select=*&order=created_at.desc&limit={max(1, min(int(limit), 5000))}",
-                headers=sb.hdrs, timeout=12,
-            )
-            if response.ok and isinstance(response.json(), list):
-                server_rows = response.json()
-            elif response.status_code not in (404, 400):
-                record_debug_error(
-                    "model_learning.load",
-                    f"HTTP {response.status_code}: {response.text[:180]}",
+            cutoff = pd.Timestamp.now(tz="UTC").isoformat()
+            seen = set()
+            # Keep concurrent new scans outside this read and order timestamp ties by ID.
+            for _ in range(20):
+                offset = len(server_rows)
+                if offset >= cap or (total is not None and offset >= total):
+                    break
+                response = _req.get(
+                    f"{sb.url}/rest/v1/model_predictions",
+                    params={"select": "*", "order": "created_at.desc,id.desc",
+                            "created_at": f"lte.{cutoff}", "offset": offset,
+                            "limit": min(500, cap - offset)},
+                    headers={**sb.hdrs, "Prefer": "count=exact"} if not offset else sb.hdrs,
+                    timeout=(3, 8),
                 )
+                response.raise_for_status()
+                page = response.json()
+                if not isinstance(page, list) or any(not isinstance(row, dict) for row in page):
+                    raise ValueError("Invalid predictions page")
+                if not offset:
+                    count = response.headers.get("Content-Range", "").rsplit("/", 1)[-1]
+                    total = int(count) if count.isdecimal() else None
+                if not page:
+                    if total is not None and offset < total:
+                        raise ValueError("Prediction history changed during pagination")
+                    total = offset
+                    break
+                keys = {row.get("prediction_key") for row in page}
+                if None in keys or seen & keys or len(keys) != len(page):
+                    raise ValueError("Prediction pages overlap or lack ledger keys")
+                seen.update(keys)
+                server_rows.extend(page)
+            coverage = "complete" if total is not None and len(server_rows) == total else "limited"
     except Exception as err:
+        coverage = "partial" if server_rows else "unavailable"
         record_debug_error("model_learning.load", err)
 
     merged = {}
@@ -10955,6 +11163,9 @@ def load_model_predictions(limit: int = 2500, force: bool = False) -> list:
     )
     st.session_state.model_predictions = rows
     st.session_state.model_predictions_loaded = True
+    st.session_state.model_prediction_coverage = {
+        "state": coverage, "fetched": len(server_rows), "total": total,
+    }
     return rows
 
 
@@ -11021,24 +11232,30 @@ def _learning_hitter_fantasy_score(stats: dict) -> float:
     )
 
 
-@st.cache_data(ttl=900, show_spinner=False)
-def _learning_mlb_event_final(event_id: str) -> bool:
-    if not event_id:
-        return False
+@st.cache_data(ttl=900, max_entries=100, show_spinner=False)
+def _learning_mlb_event_state(event_id: str) -> str:
     try:
         response = requests.get(
             f"https://statsapi.mlb.com/api/v1.1/game/{event_id}/feed/live",
             timeout=10,
         )
-        if not response.ok:
-            return False
-        status = (response.json().get("gameData", {}) or {}).get("status", {}) or {}
-        state = " ".join(str(status.get(key, "")) for key in (
-            "abstractGameState", "detailedState", "statusCode",
-        )).lower()
-        return "final" in state or "game over" in state or "completed" in state
-    except Exception:
-        return False
+        response.raise_for_status()
+        data = response.json()
+    except (requests.RequestException, ValueError):
+        return "source_unavailable"
+    if not isinstance(data, dict):
+        return "unverified"
+    game_data = data.get("gameData") or {}
+    if str(data.get("gamePk") or (game_data.get("game") or {}).get("pk") or "") != str(event_id):
+        return "unverified"
+    status = game_data.get("status") or {}
+    detail = str(status.get("detailedState", "")).lower()
+    if any(value in detail for value in ("postponed", "canceled", "cancelled", "suspended")):
+        return "disrupted"
+    state = str(status.get("abstractGameState", "")).lower()
+    if state == "final" or detail in ("final", "game over", "completed early"):
+        return "final"
+    return "not_final" if state in ("live", "preview") else "unverified"
 
 
 @st.cache_data(ttl=900, show_spinner=False)
@@ -11068,10 +11285,10 @@ def _learning_mlb_actual(player_id: str, player_name: str, market: str,
     pid = str(player_id or "") or str(_learning_find_mlb_player_id(player_name) or "")
     if not pid or not game_date or not event_id:
         return None
-    if not _learning_mlb_event_final(str(event_id)):
-        return None
     group = "hitting" if market == "Hitter Fantasy Score" else "pitching"
     try:
+        if _learning_mlb_event_state(str(event_id)) != "final":
+            return None
         season = int(str(game_date)[:4])
         response = requests.get(
             f"https://statsapi.mlb.com/api/v1/people/{pid}/stats",
@@ -11223,29 +11440,86 @@ def _learning_closing_line(row: dict) -> Tuple[Optional[float], Optional[str], O
         return None, None, None
 
 
+def _learning_settlement_group(row: dict) -> tuple:
+    return tuple(row.get(field) for field in (
+        "sport", "player_id", "player", "game_date", "event_id", "market", "opponent",
+    ))
+
+
+def _learning_settlement_window(row: dict, now: pd.Timestamp) -> str:
+    today = now.tz_convert("America/New_York").date()
+    stamp = pd.to_datetime(row.get("game_date"), errors="coerce")
+    kickoff = pd.to_datetime(row.get("game_datetime"), utc=True, errors="coerce")
+    if pd.notna(kickoff) and kickoff > now:
+        return "Upcoming"
+    if pd.isna(stamp):
+        return "Game date missing"
+    if stamp.date() > today:
+        return "Upcoming"
+    if (today - stamp.date()).days > 45:
+        return "Outside 45-day refresh window"
+    return ""
+
+
+def _learning_settlement_event_state(sport: str, event: str) -> str:
+    """Read exact-event finality separately from a valid player-stat match."""
+    if sport not in ("MLB", "NBA", "NFL", "CFB"):
+        return "unverified"
+    try:
+        if sport == "MLB":
+            return _learning_mlb_event_state(event)
+        if sport == "NBA":
+            payload = nbap_json(f"{NBAP_ESPN}/summary?event={event}")
+        else:
+            base = NFL_ESPN if sport == "NFL" else CFB_ESPN
+            payload = nfl_json(f"{base}/summary?event={event}")
+        header = payload.get("header") or {}
+        games = header.get("competitions") or []
+        if str(header.get("id") or "") != event or len(games) != 1:
+            return "unverified"
+        status = (games[0].get("status") or {}).get("type") or {}
+        label = str(status.get("name") or "").lower()
+        if any(value in label for value in ("postponed", "canceled", "cancelled", "suspended")):
+            return "disrupted"
+        if status.get("completed") is True:
+            return "final"
+        if (str(status.get("state") or "").lower() in ("pre", "in")
+                or label in ("status_scheduled", "status_in_progress", "status_halftime")):
+            return "not_final"
+        return "unverified"
+    except (requests.RequestException, ValueError, TypeError, AttributeError, KeyError):
+        return "source_unavailable"
+
+
+def _learning_pending_settlement_rows(predictions: list, checks: dict, now: pd.Timestamp) -> list:
+    rows = []
+    for row in _learning_unique_prediction_rows(predictions):
+        if str(row.get("status", "Pending")) != "Pending":
+            continue
+        reason = (
+            _learning_settlement_window(row, now)
+            or checks.get(_learning_settlement_group(row))
+            or ("Not checked this session" if row.get("event_id") else "Event ID missing")
+        )
+        rows.append({"Sport": row.get("sport"), "Game date": row.get("game_date"),
+                     "Player / team": row.get("player"), "Market": row.get("market"),
+                     "Line": row.get("line"), "Side": row.get("side"), "Status": reason})
+    return rows
+
+
 def settle_model_predictions(predictions: list, max_events: int = 40) -> dict:
     """Settle pending prediction groups against their exact scheduled game."""
-    try:
-        import pytz
-        today = datetime.now(pytz.timezone("America/New_York")).date()
-    except Exception:
-        today = datetime.now().date()
+    from datetime import timezone
+
+    now = pd.to_datetime(datetime.now(timezone.utc), utc=True)
+    today = now.tz_convert("America/New_York").date()
     groups = {}
     for row in predictions or []:
         if str(row.get("status", "Pending")) != "Pending":
             continue
-        game_stamp = pd.to_datetime(row.get("game_date"), errors="coerce")
-        if pd.isna(game_stamp):
+        if _learning_settlement_window(row, now):
             continue
-        game_day = game_stamp.date()
-        if game_day > today or (today - game_day).days > 45:
-            continue
-        key = (
-            row.get("sport"), row.get("player_id"), row.get("player"),
-            row.get("game_date"), row.get("event_id"), row.get("market"),
-            row.get("opponent"),
-        )
-        groups.setdefault(key, []).append(row)
+        groups.setdefault(_learning_settlement_group(row), []).append(row)
 
     updated = 0
     unresolved = 0
@@ -11254,6 +11528,9 @@ def settle_model_predictions(predictions: list, max_events: int = 40) -> dict:
     # back of their priority tier so a permanently unmatchable event cannot
     # occupy every refresh batch.
     attempts = st.session_state.setdefault("model_learning_settle_attempts", {})
+    checks = st.session_state.setdefault("model_learning_settlement_checks", {})
+    event_states = {}
+    pending_counts = {}
 
     def _settlement_attempt_key(group_key):
         return "|".join(str(part or "") for part in group_key)
@@ -11322,6 +11599,21 @@ def settle_model_predictions(predictions: list, max_events: int = 40) -> dict:
             actual = None
         if actual is None:
             unresolved += len(rows)
+            event = str(sample.get("event_id") or "").strip()
+            if event:
+                event_key = (sport, event)
+                if event_key not in event_states:
+                    event_states[event_key] = _learning_settlement_event_state(sport, event)
+                reason = {
+                    "final": "Final, outcome not matched",
+                    "not_final": "Game not final",
+                    "disrupted": "Postponed, suspended or canceled",
+                    "source_unavailable": "Status source unavailable",
+                }.get(event_states[event_key], "Game status unverified")
+            else:
+                reason = "Event ID missing"
+            checks[group_key] = reason
+            pending_counts[reason] = pending_counts.get(reason, 0) + len(rows)
             continue
 
         for row in rows:
@@ -11359,6 +11651,12 @@ def settle_model_predictions(predictions: list, max_events: int = 40) -> dict:
     st.session_state.model_learning_settle_attempts = {
         key: value for key, value in attempts.items() if key in active_attempt_keys
     }
+    # Keep diagnostics from filtered refreshes without growing the session indefinitely.
+    for key, rows in groups.items():
+        if all(row.get("status") == "Settled" for row in rows):
+            checks.pop(key, None)
+    while len(checks) > 5000:
+        del checks[next(iter(checks))]
     set_runtime_metric(
         "model_learning", "ok" if updated or not groups else "info",
         f"Settlement checked {min(len(ordered_groups), max_events)} decisions · "
@@ -11371,6 +11669,7 @@ def settle_model_predictions(predictions: list, max_events: int = 40) -> dict:
         "updated": updated, "unresolved": unresolved, "pushes": pushes,
         "current_checked": checked_current,
         "current_updated": updated_current,
+        "pending_counts": pending_counts,
     }
 
 
@@ -11436,7 +11735,7 @@ def _learning_unique_prediction_rows(predictions: list) -> list:
         selected = dict(max(rows, key=created_rank))
         settled_rows = [
             row for row in rows
-            if str(row.get("result", row.get("status", ""))) in ("Hit", "Miss", "Push")
+            if str(row.get("result", row.get("status", ""))) in ("Hit", "Miss", "Push", "Void")
         ]
         if settled_rows:
             outcome_source = max(settled_rows, key=created_rank)
@@ -12134,7 +12433,58 @@ def render_nba_validation_dashboard(predictions: list) -> None:
                                    mime="text/plain", key="nba_validation_download", use_container_width=True)
 
 
-def render_model_learning_dashboard(predictions: list) -> None:
+def _learning_report_filters(predictions: list, preferred_sport: str = "") -> tuple:
+    sports = sorted({str(row.get("sport", "Unknown")).upper() for row in predictions})
+    context = str(preferred_sport or "").upper()
+    source_labels = {"edge_scanner": "Edge scanner", "individual_analyzer": "Individual analyzer"}
+
+    def source_of(row):
+        return str(row.get("source") or "edge_scanner")
+
+    def select(label, options, key, default, format_func=str):
+        if st.session_state.get(key) not in options:
+            st.session_state[key] = default
+        ordered = [default] + [value for value in options if value != default]
+        return st.selectbox(label, ordered, key=key, format_func=format_func)
+
+    with st.container(key="learning_filter_controls"):
+        filter_a, filter_b, filter_c = st.columns(3)
+        with filter_a:
+            sport_options = ["All sports"] + sports
+            default_sport = context if context in sports else "All sports"
+            if st.session_state.get("learning_report_context") != context:
+                st.session_state["learning_report_context"] = context
+                st.session_state["learning_sport_filter"] = default_sport
+            sport_filter = select("Learning sport", sport_options, "learning_sport_filter", default_sport)
+        rows = [row for row in predictions if sport_filter == "All sports" or str(row.get("sport", "Unknown")).upper() == sport_filter]
+        with filter_b:
+            sources = sorted({source_of(row) for row in rows})
+            source_filter = select("Decision source", ["All sources"] + sources, "learning_source_filter",
+                                   "edge_scanner" if "edge_scanner" in sources else "All sources",
+                                   lambda value: source_labels.get(value, value.replace("_", " ").title()))
+        latest = {}
+        for row in rows:
+            if source_filter != "All sources" and source_of(row) != source_filter:
+                continue
+            version = str(row.get("model_version", "Unknown"))
+            latest[version] = max(latest.get(version, ""), str(row.get("created_at") or ""))
+        versions = sorted(latest, key=lambda version: (latest[version], version), reverse=True)
+
+        def short_version(version):
+            match = re.match(r"^(nba-points|nfl-qb|cfb-qb|propiq)-(v\d+(?:\.\d+)*)", version)
+            if not match:
+                return version
+            names = {"nba-points": "NBA Points", "nfl-qb": "NFL QB", "cfb-qb": "College QB", "propiq": "PropIQ"}
+            return f"{names[match[1]]} {match[2]}" + (" Beta" if version.endswith("-beta") else "")
+
+        labels = {version: short_version(version) for version in versions}
+        with filter_c:
+            version_filter = select("Model version", versions, "learning_model_version_filter", versions[0],
+                                    lambda version: labels[version] if list(labels.values()).count(labels[version]) == 1 else version)
+    return sport_filter, version_filter, source_filter
+
+
+def render_model_learning_dashboard(predictions: list, preferred_sport: str = "") -> None:
     """Show selection coverage, calibration, CLV, and segment performance."""
     predictions = [
         row for row in (predictions or [])
@@ -12167,34 +12517,11 @@ def render_model_learning_dashboard(predictions: list) -> None:
         )
         return
 
-    versions = sorted({str(row.get("model_version", "Unknown")) for row in predictions}, reverse=True)
-    sports = sorted({str(row.get("sport", "Unknown")).upper() for row in predictions})
-    sources = sorted({str(row.get("source", "edge_scanner") or "edge_scanner") for row in predictions})
     source_labels = {
         "edge_scanner": "Edge scanner",
         "individual_analyzer": "Individual analyzer",
     }
-    source_options = ["All sources"] + sources
-    default_source_index = (
-        source_options.index("edge_scanner")
-        if "edge_scanner" in source_options else 0
-    )
-    filter_a, filter_b, filter_c = st.columns(3)
-    with filter_a:
-        sport_filter = st.selectbox(
-            "Learning sport", ["All sports"] + sports, key="learning_sport_filter"
-        )
-    with filter_b:
-        version_filter = st.selectbox(
-            "Model version", versions, key="learning_model_version_filter"
-        )
-    with filter_c:
-        source_filter = st.selectbox(
-            "Decision source", source_options,
-            index=default_source_index,
-            format_func=lambda value: source_labels.get(value, value.replace("_", " ").title()),
-            key="learning_source_filter",
-        )
+    sport_filter, version_filter, source_filter = _learning_report_filters(predictions, preferred_sport)
 
     filtered = [
         row for row in predictions
@@ -12431,6 +12758,13 @@ def render_model_learning_dashboard(predictions: list) -> None:
     line_sport_rows = _learning_pair_rows(
         graded, "line_type", "Line type", "sport", "Sport"
     )
+    sport_payout_actions = {}
+    for row in graded:
+        if row["model_assessment"] in ("PLAY", "WATCH", "PASS"):
+            key = (row["sport"], row["line_type"], row["model_assessment"])
+            sport_payout_actions.setdefault(key, []).append(row)
+    sport_payout_action_rows = [_learning_group_summary(rows, " / ".join(key))
+                                for key, rows in sorted(sport_payout_actions.items())]
     line_gate_rows = _learning_line_type_gate_rows(graded)
     st.markdown("**Economic Separation Audit**")
     st.caption(
@@ -12442,6 +12776,10 @@ def render_model_learning_dashboard(predictions: list) -> None:
         pd.DataFrame(line_model_rows), use_container_width=True, hide_index=True
     )
     st.dataframe(pd.DataFrame(line_eligibility_rows), use_container_width=True, hide_index=True)
+    if sport_payout_action_rows:
+        with st.expander("PLAY / WATCH / PASS by sport and payout type"):
+            st.dataframe(pd.DataFrame(sport_payout_action_rows), width="stretch", hide_index=True)
+            st.caption("Uses saved model assessments, not entry approvals. Hit rate is not return on investment.")
     with st.expander("Original recorded actions (unchanged)"):
         st.dataframe(pd.DataFrame(line_action_rows), use_container_width=True, hide_index=True)
     with st.expander("Line type by sport and PASS gate", expanded=False):
@@ -12616,6 +12954,8 @@ def render_model_learning_dashboard(predictions: list) -> None:
     report_lines.extend(report_table("LINE TYPE BY RECORDED ACTION (UNCHANGED)", line_action_rows))
     report_lines.append("")
     report_lines.extend(report_table("LINE TYPE BY SPORT", line_sport_rows))
+    report_lines.append("")
+    report_lines.extend(report_table("MODEL ASSESSMENT BY SPORT AND PAYOUT TYPE", sport_payout_action_rows))
     report_lines.append("")
     report_lines.append("LINE TYPE BY PASS GATE")
     if line_gate_rows:
@@ -13302,8 +13642,8 @@ def render_results_page() -> None:
                 outcome_stats = settle_model_predictions(predictions, max_events=40)
                 entry_stats = settle_entry_ledger(entered_slips, predictions)
             st.toast(
-                f"Settled {outcome_stats['updated']} prediction rows · "
-                f"{entry_stats['settled']} entries · {outcome_stats['unresolved']} still pending"
+                f"Settled {outcome_stats['updated']} prediction snapshots · "
+                f"{entry_stats['settled']} entries · {outcome_stats['unresolved']} checked snapshots still pending"
             )
             st.rerun()
     with learning_b:
@@ -13314,14 +13654,37 @@ def render_results_page() -> None:
             load_entry_ledger(force=True)
             st.rerun()
 
-    pending_predictions = sum(
-        1 for row in _learning_unique_prediction_rows(predictions)
-        if str(row.get("status", "Pending")) == "Pending"
+    current_history = st.session_state.get("model_prediction_coverage", {})
+    history_state = current_history.get("state")
+    if history_state == "limited":
+        fetched, total = current_history["fetched"], current_history["total"]
+        count_label = f"{fetched:,} of {total:,}" if total is not None else f"{fetched:,}"
+        st.info(f"History window: {count_label} saved snapshots loaded across all sports. Older records may be outside this report.")
+    elif history_state in ("session_only", "partial", "unavailable"):
+        st.warning("Saved history could not be fully loaded. Results may include only partial or session data.")
+
+    pending_rows = _learning_pending_settlement_rows(
+        predictions, st.session_state.get("model_learning_settlement_checks", {}),
+        pd.Timestamp.now(tz="UTC"),
     )
     st.caption(
-        f"Loaded {len(predictions)} prediction snapshots and {len(entered_slips)} entered slips · "
-        f"{pending_predictions} unique decisions await settlement. Outcome checks run only when you tap Refresh."
+        f"Loaded {len(predictions):,} prediction snapshots and {len(entered_slips):,} entered slips · "
+        f"{len(pending_rows):,} unique decisions await settlement. Outcome checks run only when you tap Refresh."
     )
+    if pending_rows:
+        with st.expander("Settlement coverage"):
+            pending_by_status = {}
+            for row in pending_rows:
+                label = row["Status"]
+                pending_by_status[label] = pending_by_status.get(label, 0) + 1
+            st.dataframe(pd.DataFrame([
+                {"Status": label, "Unique decisions": count}
+                for label, count in sorted(pending_by_status.items())
+            ]), hide_index=True, width="stretch")
+            reason = st.selectbox("Pending status", list(sorted(pending_by_status)), key="settlement_status_filter")
+            st.dataframe(pd.DataFrame([row for row in pending_rows if row["Status"] == reason][:50]),
+                         hide_index=True, width="stretch")
+            st.caption("Showing up to 50 decisions in this status. Source checks are from this session; settled outcomes are stored in the ledger.")
 
     if not predictions and not entered_slips and not tracker:
         st.markdown("<div class='pick-list-empty'><strong>No results yet</strong><br>Saved analyses and scanner decisions will appear here as games settle.</div>", unsafe_allow_html=True)
@@ -13335,7 +13698,7 @@ def render_results_page() -> None:
         record_debug_error("results.roi_dashboard", err)
         st.error("Entered-slip history could not be rendered. Reload the ledger and retry.")
     try:
-        render_model_learning_dashboard(predictions)
+        render_model_learning_dashboard(predictions, workspace_sport())
     except Exception as err:
         record_debug_error("results.learning_dashboard", err)
         st.error("The model-learning report could not be rendered. Reload the ledger and retry.")
