@@ -3993,6 +3993,7 @@ div[data-testid="stHorizontalBlock"]:has(.stat-card) > div[data-testid="stColumn
   --font-mono:'IBM Plex Mono',monospace; --shadow-sm:none; --shadow-md:0 8px 24px #0003;
   --shadow-lg:0 12px 36px #0004; --shadow-teal:none; --shadow-green:none; --shadow-red:none;
   --nav-height:68px; --v8-nav-height:68px;
+  --workspace-nav-inset:calc(var(--nav-height) + env(safe-area-inset-bottom)); --analysis-dock-height:62px;
   --safe-bottom:calc(var(--nav-height) + 20px + env(safe-area-inset-bottom));
   --v8-safe-bottom:var(--safe-bottom);
 }
@@ -4222,7 +4223,9 @@ div[class*="st-key-scan_candidate_"] .unified-decision-card {border:0 !important
   .st-key-workspace_navigation button {justify-content:flex-start !important;min-height:50px !important;padding-left:14px !important;}
 }
 @media(max-width:768px) {
-  [data-testid="stAppViewBlockContainer"],.block-container {padding:8px 16px var(--safe-bottom) !important;width:100% !important;max-width:100% !important;margin:0 !important;}
+  [data-testid="stMain"] {height:calc(100dvh - var(--workspace-nav-inset)) !important;scroll-padding-bottom:16px;}
+  [data-testid="stMain"]:has(:is(.st-key-nbap_analyze_action,.st-key-mlb_analyze,[class*="st-key-analysis_dock_"])) {height:calc(100dvh - var(--workspace-nav-inset) - var(--analysis-dock-height)) !important;}
+  [data-testid="stAppViewBlockContainer"],.block-container {padding:8px 16px 24px !important;width:100% !important;max-width:100% !important;margin:0 !important;}
   [data-testid="stVerticalBlock"] {gap:12px;}
   .pl-header {min-height:56px !important;margin-bottom:4px !important;padding:8px 0 !important;}
   .pl-icon,.pl-sub,.pl-live-status {display:none !important;}.pl-logo {font-size:32px !important;}
@@ -4265,9 +4268,17 @@ div[class*="st-key-scan_candidate_"] .unified-decision-card {border:0 !important
   .candidate-call>strong {font-size:18px;}.candidate-call>span {font-size:13px;}.candidate-call>b {margin:0 0 0 auto;font-size:12px;}
   .st-key-nbap_market_controls [data-testid="stHorizontalBlock"] {display:grid !important;grid-template-columns:1fr 1fr !important;}
   .st-key-nbap_market_controls [data-testid="stColumn"] {width:100% !important;min-width:0 !important;}
-  .st-key-nbap_analyze_action,.st-key-mlb_analyze {bottom:calc(var(--nav-height) + env(safe-area-inset-bottom) + 4px) !important;}
-  body:has(input[type="number"]:focus,input[role="combobox"][aria-expanded="true"]) .st-key-nbap_analyze_action,body:has(input[type="number"]:focus,input[role="combobox"][aria-expanded="true"]) .st-key-mlb_analyze {position:static !important;}
+  :is(.st-key-nbap_analyze_action,.st-key-mlb_analyze,[class*="st-key-analysis_dock_"]) {position:fixed !important;left:0;right:0;bottom:var(--workspace-nav-inset) !important;width:100% !important;height:var(--analysis-dock-height);z-index:31;background:var(--bg);border-top:1px solid var(--border);padding:8px 16px !important;}
+  body:has(input[role="combobox"][aria-expanded="true"]) [data-testid="stMain"] {height:100dvh !important;}
+  body:has(input[type="number"]:focus,input[type="text"]:not([role="combobox"]):focus) [data-testid="stMain"]:has(:is(.st-key-nbap_analyze_action,.st-key-mlb_analyze,[class*="st-key-analysis_dock_"])) {height:calc(100dvh - var(--workspace-nav-inset)) !important;}
+  body:has(input[type="number"]:focus,input[type="text"]:not([role="combobox"]):focus,input[role="combobox"][aria-expanded="true"]) :is(.st-key-nbap_analyze_action,.st-key-mlb_analyze,[class*="st-key-analysis_dock_"]) {position:static !important;height:auto;padding:8px 0 !important;}
+  .st-key-learning_filter_controls [data-testid="stHorizontalBlock"] {display:grid !important;grid-template-columns:minmax(0,1fr) !important;gap:10px !important;}
+  .st-key-learning_filter_controls [data-testid="stColumn"] {width:100% !important;min-width:0 !important;}
 }
+
+.edge-scan-state {display:flex;align-items:center;gap:9px;min-height:38px;border-bottom:1px solid var(--border);color:var(--text2);font:14px/1.4 var(--font-body);}
+.edge-scan-state::before {content:"";width:7px;height:7px;flex:none;border-radius:50%;background:var(--text3);}
+.edge-scan-state.is-running::before,.edge-scan-state.is-complete::before {background:var(--accent);}
 
 /* Daily desk: NBA leads the page; football remains a first-class workspace. */
 .desk-masthead {display:flex;justify-content:space-between;align-items:center;gap:24px;padding:16px 0 22px;border-bottom:1px solid var(--border);}
@@ -4303,6 +4314,15 @@ div[class*="st-key-scan_candidate_"] .unified-decision-card {border:0 !important
 .st-key-hub_schedule_controls [data-baseweb="radio"]>div:last-child {padding-left:0;white-space:nowrap;}
 .st-key-hub_schedule_controls [data-baseweb="radio"] p {font-size:14px !important;white-space:nowrap;}
 .st-key-hub_workspace .hub-scores {gap:10px;padding:2px 1px 8px;}
+.hub-scoreboard-head {display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px;margin:2px 0 6px;}
+.hub-scoreboard-head>span {font:600 14px/1.4 var(--font-body);color:var(--text2);}
+.hub-score-controls {display:flex;gap:8px;}
+.hub-score-controls[hidden] {display:none;}
+.hub-score-step {display:grid;place-items:center;min-width:44px;min-height:44px;border:1px solid var(--border);border-radius:6px;background:var(--bg2);color:var(--text);cursor:pointer;}
+.hub-score-step:hover:not(:disabled) {border-color:var(--accent);}
+.hub-score-step:disabled {color:var(--text3);opacity:.45;cursor:default;}
+.hub-scores:focus-visible {outline:2px solid var(--accent);outline-offset:-2px;}
+[data-testid="stElementContainer"]:has(> iframe[srcdoc*="__propiqScoreRail"]) {display:none !important;}
 .st-key-hub_workspace .hub-game {flex-basis:166px;background:var(--bg2);border:1px solid var(--border);padding:12px;border-radius:6px;}
 .st-key-hub_workspace .hub-game:hover {border-color:var(--accent);}
 .hub-game-status {color:var(--text3);font-size:12px;min-height:24px;}
@@ -4429,6 +4449,8 @@ div[class*="st-key-research_inspector_"] [data-testid="stExpander"] {border-left
 @media(prefers-reduced-motion:reduce) {* {animation:none !important;scroll-behavior:auto !important;transition:none !important;}}
 @media(max-width:360px) {
   .st-key-nbap_market_controls [data-testid="stNumberInput"] button {width:32px !important;min-width:32px !important;padding:0 !important;}
+  .st-key-nbap_game [data-baseweb="select"] div[value] {font-size:15px !important;white-space:normal !important;}
+  .st-key-hub_workspace :is(.st-key-hub_actions,.st-key-home_football_shortcuts) [data-testid="stButton"] button {min-height:55px !important;}
 }
 
 </style>
@@ -5555,7 +5577,9 @@ def render_nflg_analyzer():
     st.session_state.nflg_quotes[selected] = {"home_odds": home_odds, "away_odds": away_odds, "book": book}
     tie_rule = st.checkbox("This is a full-game, two-way moneyline including overtime; a tie voids", key="nflg_tie_rule")
     request_key = (selected, game["kickoff"], home_odds, away_odds, book, tie_rule, NFLG_VERSION)
-    if st.button("Analyze matchup", icon=":material/query_stats:", type="primary", use_container_width=True, key="nflg_analyze"):
+    with st.container(key="analysis_dock_nflg"):
+        analyze = st.button("Analyze matchup", icon=":material/query_stats:", type="primary", use_container_width=True, key="nflg_analyze")
+    if analyze:
         st.session_state.pop("nflg_result", None)
         try:
             if (home_odds.strip() or away_odds.strip()) and not tie_rule:
@@ -5958,7 +5982,9 @@ def render_nfl_analyzer():
         st.info("No verified upcoming game found for this quarterback in the next ten days.")
     request_key = (selected, market, line, side, game["game_id"] if game else None)
     st.session_state.nfl_saved_inputs = {name: st.session_state[name] for name in ("nfl_player", "nfl_market_input", "nfl_line", "nfl_side", "nfl_selected_game") if name in st.session_state}
-    if st.button("Analyze quarterback", type="primary", use_container_width=True, disabled=not game or len(exact) != 1):
+    with st.container(key="analysis_dock_nfl"):
+        analyze = st.button("Analyze quarterback", type="primary", use_container_width=True, disabled=not game or len(exact) != 1)
+    if analyze:
         st.session_state.pop("nfl_result", None)
         try:
             with st.spinner("Loading game logs and quarterback context..."):
@@ -6738,7 +6764,9 @@ def render_cfb_analyzer():
     same = (handoff.get("label"), handoff.get("context", {}).get("game_id"), handoff.get("market"), handoff.get("line"), handoff.get("side")) == request_key
     if jump and same and handoff.get("snapshot") and handoff.get("version") == CFB_MODEL_VERSION:
         st.session_state.cfb_result = (request_key, handoff)
-    if st.button("Analyze quarterback", type="primary", use_container_width=True, disabled=game is None):
+    with st.container(key="analysis_dock_cfb"):
+        analyze = st.button("Analyze quarterback", type="primary", use_container_width=True, disabled=game is None)
+    if analyze:
         st.session_state.pop("cfb_result", None)
         try:
             with st.spinner("Loading college passing logs and matchup context..."):
@@ -7379,7 +7407,9 @@ def render_nbag_analyzer():
     st.session_state.nbag_quotes[selected] = {"home_odds": home, "away_odds": away, "book": book}
     ot = st.checkbox("These prices are for the full-game, two-way moneyline including overtime", key="nbag_ot_rule")
     request = (selected, game["kickoff"], home, away, book, ot, NBAG_VERSION)
-    if st.button("Analyze NBA matchup", icon=":material/query_stats:", type="primary", use_container_width=True, key="nbag_analyze"):
+    with st.container(key="analysis_dock_nbag"):
+        analyze = st.button("Analyze NBA matchup", icon=":material/query_stats:", type="primary", use_container_width=True, key="nbag_analyze")
+    if analyze:
         st.session_state.pop("nbag_result", None)
         try:
             import sklearn
@@ -9258,6 +9288,15 @@ def nbap_render_result(result, key):
         st.download_button("Download pregame inputs", json.dumps(nbap_replay_package(result), indent=2, allow_nan=False), "nba-pregame-inputs.json", key=f"{key}_inputs", mime="application/json")
 
 
+def nbap_game_option(game):
+    kickoff = pd.to_datetime(game.get("kickoff"), utc=True, errors="coerce")
+    if pd.isna(kickoff):
+        return f"{game['game_name']} / Time unavailable"
+    local = kickoff.tz_convert("America/New_York")
+    minute = f":{local.minute:02d}" if local.minute else ""
+    return f"{game['game_name']} · {local:%b} {local.day}, {local.hour % 12 or 12}{minute}{local:%p} ET"
+
+
 def render_nbap_analyzer():
     st.markdown("<div id='nba-analyzer-controls'></div>", unsafe_allow_html=True)
     render_navigation_scroll_target("nba-analyzer-controls")
@@ -9304,11 +9343,12 @@ def render_nbap_analyzer():
         line = a.number_input("Points line", value=None, min_value=0.0, max_value=100.0, step=.5, key="nbap_line")
         side = b.selectbox("Direction", ["Over", "Under"], key="nbap_side")
     games = [g for g in directory["games"] if g["team_id"] == player["team_id"] and pd.Timestamp(g["kickoff"]) > pd.Timestamp.now(tz="UTC")]
-    ids = [g["game_id"] for g in games]
+    games_by_id = {g["game_id"]: g for g in games}
+    ids = list(games_by_id)
     if st.session_state.get("nbap_game") not in ids:
         st.session_state.nbap_game = ids[0] if ids else None
-    gid = st.selectbox("Game", ids, key="nbap_game", format_func=lambda value: next(f"{g['game_name']} · {hub_timestamp(g['kickoff'])}" for g in games if g["game_id"] == value)) if ids else None
-    game = next((g for g in games if g["game_id"] == gid), None)
+    gid = st.selectbox("Game", ids, key="nbap_game", format_func=lambda value: nbap_game_option(games_by_id[value])) if ids else None
+    game = games_by_id.get(gid)
     if not game:
         st.info("No verified upcoming regular-season game for this roster. Preseason lines are excluded from this model.")
     request = (selected, gid, line, side)
@@ -9478,6 +9518,7 @@ def nbap_sort_candidates(results, order="Score: high to low"):
 
 
 def render_nbap_scanner():
+    from html import escape
     import time
 
     render_workspace_heading("NBA", "Edge board", "Full-game points · Standard and reduced-payout lines")
@@ -9487,7 +9528,13 @@ def render_nbap_scanner():
     filters = (direction, reduced)
     requested = st.button("Scan NBA points", key="nbap_scan_button", type="primary", use_container_width=True)
     retry = st.session_state.pop("nbap_scan_retry", False)
+    status = st.empty()
+
+    def show_status(message, state="idle"):
+        status.markdown(f"<div class='edge-scan-state is-{state}' role='status'>{escape(message)}</div>", unsafe_allow_html=True)
+
     if requested or retry:
+        show_status("Scanning NBA points", "running")
         st.session_state.pop("nbap_scan", None)
         st.session_state.pop("nbap_scan_error", None)
         stage, date_key = "Schedule and rosters", _cache_date()
@@ -9534,7 +9581,11 @@ def render_nbap_scanner():
             st.button("Retry schedule and rosters", key="nbap_scan_retry_sources", on_click=nbap_retry_scanner, args=(failure["date"], failure["failed_teams"]))
     scan = st.session_state.get("nbap_scan")
     if not scan:
+        show_status("Scan unavailable" if failure else "No scan yet")
         return
+    scan_at = pd.to_datetime(scan.get("generated"), utc=True, errors="coerce")
+    scan_stamp = scan_at.tz_convert("America/New_York").strftime("%b %d, %I:%M %p ET") if pd.notna(scan_at) else ""
+    show_status(f"Last scan: {scan_stamp}" if scan_stamp else "Scan complete", "complete")
     if scan["filters"] != filters:
         st.info("Filters changed. Run a fresh scan to apply them.")
     sort_col, audit_col = st.columns([2, 1])
@@ -9862,7 +9913,52 @@ def hub_games_html(games):
         body = f"<span class='hub-game-status {'is-live' if game['state'] == 'in' and not game.get('cached') else ''}'>{esc(status)}</span>{''.join(teams)}"
         tag = f"a href='{esc(game['url'])}' target='_blank' rel='noopener noreferrer' aria-label='{esc(game['away']['full_name'] + ' at ' + game['home']['full_name'] + ' on ESPN')}'" if game["url"] else "div"
         cards.append(f"<{tag} class='hub-game'>{body}</{'a' if game['url'] else 'div'}>")
-    return "<div class='hub-scores'>" + "".join(cards) + "</div>"
+    return ("<section id='hub-scoreboard' aria-label='Scoreboard'><div class='hub-scoreboard-head'>"
+            "<span>Scoreboard</span><div class='hub-score-controls' hidden>"
+            "<button type='button' class='hub-score-step' data-step='-1' aria-label='Previous scores' title='Previous scores'>"
+            "<span aria-hidden='true'>&#8249;</span></button>"
+            "<button type='button' class='hub-score-step' data-step='1' aria-label='Next scores' title='Next scores'>"
+            "<span aria-hidden='true'>&#8250;</span></button></div></div>"
+            "<div class='hub-scores' role='region' aria-label='Game scores' tabindex='0'>"
+            + "".join(cards) + "</div></section>")
+
+
+def hub_wire_scoreboard():
+    import streamlit.components.v1 as components
+
+    components.html("""<script>
+    (() => {
+      const w=window.parent,board=w.document.getElementById('hub-scoreboard');
+      w.__propiqScoreRail?.();
+      const rail=board?.querySelector('.hub-scores'),controls=board?.querySelector('.hub-score-controls');
+      if(!rail || !controls) return;
+      const [previous,next]=controls.querySelectorAll('button');
+      const update=()=>{
+        const limit=rail.scrollWidth-rail.clientWidth;
+        controls.hidden=limit<=1;
+        previous.disabled=rail.scrollLeft<=1;
+        next.disabled=rail.scrollLeft>=limit-1;
+      };
+      const step=e=>{
+        const button=e.target.closest('button[data-step]');
+        if(!button || button.disabled) return;
+        const gap=parseFloat(w.getComputedStyle(rail).columnGap)||0;
+        const distance=(rail.firstElementChild?.getBoundingClientRect().width||rail.clientWidth)+gap;
+        rail.scrollBy({left:Number(button.dataset.step)*distance,
+          behavior:w.matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+      };
+      const observer=new ResizeObserver(update);
+      observer.observe(rail);
+      controls.addEventListener('click',step);
+      rail.addEventListener('scroll',update,{passive:true});
+      w.__propiqScoreRail=()=>{
+        observer.disconnect();
+        controls.removeEventListener('click',step);
+        rail.removeEventListener('scroll',update);
+      };
+      update();
+    })();
+    </script>""", height=0, width=0)
 
 
 def hub_news_html(articles, featured=False):
@@ -9922,6 +10018,7 @@ def render_sports_hub():
         feed = feeds[sport] if sport in feeds else hub_feed(sport, day)
     if feed["games"]:
         st.markdown(hub_games_html(feed["games"]), unsafe_allow_html=True)
+        hub_wire_scoreboard()
     elif (feed.get("sources") or {}).get("scoreboard", {}).get("state") == "fresh" or (not feed.get("sources") and not any("schedule" in error.lower() for error in feed["errors"])):
         st.info(f"No {sport.upper()} games scheduled for {chosen.lower()} in the ESPN feed.")
     st.caption(f"{sport.upper()} / {hub_feed_label(feed, 'scoreboard')}")
@@ -12336,7 +12433,58 @@ def render_nba_validation_dashboard(predictions: list) -> None:
                                    mime="text/plain", key="nba_validation_download", use_container_width=True)
 
 
-def render_model_learning_dashboard(predictions: list) -> None:
+def _learning_report_filters(predictions: list, preferred_sport: str = "") -> tuple:
+    sports = sorted({str(row.get("sport", "Unknown")).upper() for row in predictions})
+    context = str(preferred_sport or "").upper()
+    source_labels = {"edge_scanner": "Edge scanner", "individual_analyzer": "Individual analyzer"}
+
+    def source_of(row):
+        return str(row.get("source") or "edge_scanner")
+
+    def select(label, options, key, default, format_func=str):
+        if st.session_state.get(key) not in options:
+            st.session_state[key] = default
+        ordered = [default] + [value for value in options if value != default]
+        return st.selectbox(label, ordered, key=key, format_func=format_func)
+
+    with st.container(key="learning_filter_controls"):
+        filter_a, filter_b, filter_c = st.columns(3)
+        with filter_a:
+            sport_options = ["All sports"] + sports
+            default_sport = context if context in sports else "All sports"
+            if st.session_state.get("learning_report_context") != context:
+                st.session_state["learning_report_context"] = context
+                st.session_state["learning_sport_filter"] = default_sport
+            sport_filter = select("Learning sport", sport_options, "learning_sport_filter", default_sport)
+        rows = [row for row in predictions if sport_filter == "All sports" or str(row.get("sport", "Unknown")).upper() == sport_filter]
+        with filter_b:
+            sources = sorted({source_of(row) for row in rows})
+            source_filter = select("Decision source", ["All sources"] + sources, "learning_source_filter",
+                                   "edge_scanner" if "edge_scanner" in sources else "All sources",
+                                   lambda value: source_labels.get(value, value.replace("_", " ").title()))
+        latest = {}
+        for row in rows:
+            if source_filter != "All sources" and source_of(row) != source_filter:
+                continue
+            version = str(row.get("model_version", "Unknown"))
+            latest[version] = max(latest.get(version, ""), str(row.get("created_at") or ""))
+        versions = sorted(latest, key=lambda version: (latest[version], version), reverse=True)
+
+        def short_version(version):
+            match = re.match(r"^(nba-points|nfl-qb|cfb-qb|propiq)-(v\d+(?:\.\d+)*)", version)
+            if not match:
+                return version
+            names = {"nba-points": "NBA Points", "nfl-qb": "NFL QB", "cfb-qb": "College QB", "propiq": "PropIQ"}
+            return f"{names[match[1]]} {match[2]}" + (" Beta" if version.endswith("-beta") else "")
+
+        labels = {version: short_version(version) for version in versions}
+        with filter_c:
+            version_filter = select("Model version", versions, "learning_model_version_filter", versions[0],
+                                    lambda version: labels[version] if list(labels.values()).count(labels[version]) == 1 else version)
+    return sport_filter, version_filter, source_filter
+
+
+def render_model_learning_dashboard(predictions: list, preferred_sport: str = "") -> None:
     """Show selection coverage, calibration, CLV, and segment performance."""
     predictions = [
         row for row in (predictions or [])
@@ -12369,34 +12517,11 @@ def render_model_learning_dashboard(predictions: list) -> None:
         )
         return
 
-    versions = sorted({str(row.get("model_version", "Unknown")) for row in predictions}, reverse=True)
-    sports = sorted({str(row.get("sport", "Unknown")).upper() for row in predictions})
-    sources = sorted({str(row.get("source", "edge_scanner") or "edge_scanner") for row in predictions})
     source_labels = {
         "edge_scanner": "Edge scanner",
         "individual_analyzer": "Individual analyzer",
     }
-    source_options = ["All sources"] + sources
-    default_source_index = (
-        source_options.index("edge_scanner")
-        if "edge_scanner" in source_options else 0
-    )
-    filter_a, filter_b, filter_c = st.columns(3)
-    with filter_a:
-        sport_filter = st.selectbox(
-            "Learning sport", ["All sports"] + sports, key="learning_sport_filter"
-        )
-    with filter_b:
-        version_filter = st.selectbox(
-            "Model version", versions, key="learning_model_version_filter"
-        )
-    with filter_c:
-        source_filter = st.selectbox(
-            "Decision source", source_options,
-            index=default_source_index,
-            format_func=lambda value: source_labels.get(value, value.replace("_", " ").title()),
-            key="learning_source_filter",
-        )
+    sport_filter, version_filter, source_filter = _learning_report_filters(predictions, preferred_sport)
 
     filtered = [
         row for row in predictions
@@ -13573,7 +13698,7 @@ def render_results_page() -> None:
         record_debug_error("results.roi_dashboard", err)
         st.error("Entered-slip history could not be rendered. Reload the ledger and retry.")
     try:
-        render_model_learning_dashboard(predictions)
+        render_model_learning_dashboard(predictions, workspace_sport())
     except Exception as err:
         record_debug_error("results.learning_dashboard", err)
         st.error("The model-learning report could not be rendered. Reload the ledger and retry.")
