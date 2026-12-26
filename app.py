@@ -5286,6 +5286,30 @@ def nflg_price(home_probability, home_odds=None, away_odds=None):
             "implied_total": total, "manual_unverified": True, "tie_rule": "Two-way market; tie voids"}
 
 
+def nflg_schedule_backup(schedule, history, now):
+    """Use only nflverse rows with a unique ESPN event ID for downstream grading."""
+    if schedule.get("games") or schedule.get("status") != "error":
+        return schedule
+    games = []
+    frame = history["games"]
+    for row in frame.loc[~frame.espn.duplicated(keep=False)].itertuples():
+        if not row.espn.isdigit() or row.completed or row.kickoff <= now:
+            continue
+        day = row.kickoff.tz_convert("America/New_York").strftime("%Y%m%d")
+        if not schedule["start"] <= day <= schedule["end"]:
+            continue
+        for venue, team, opp in (("home", row.home_team, row.away_team), ("away", row.away_team, row.home_team)):
+            games.append(dict(game_id=row.espn, kickoff=row.kickoff.isoformat(), season=row.season,
+                              venue=venue, team=team, opponent=opp, team_id="nflverse:"+team,
+                              opponent_id="nflverse:"+opp, neutral_site=bool(row.neutral), provider="nflverse",
+                              game_name=f"{row.away_team} @ {row.home_team}", team_logo="", stadium="Unknown",
+                              indoor=None, spread=None, total=None))
+    if not games:
+        return schedule
+    return {**schedule, "games":games, "mode":"nflverse backup", "status":"partial",
+            "audit":schedule["audit"] + ["nflverse loaded " + history["loaded_at"] + "; no ESPN cross-check"]}
+
+
 def nflg_matchups(schedule):
     grouped, output = {}, []
     for row in schedule.get("games", []):
@@ -5356,6 +5380,11 @@ def nflg_forecast(history, fit, game, as_of=None):
 
 def nflg_context(game):
     import concurrent.futures
+    if game["home"].get("provider") == "nflverse":
+        missing = dict(starter_id=None, starter_name="Unavailable", injuries=[], availability_loaded=False, key_player_ids=[])
+        return dict(home=missing, away=missing.copy(), weather={"weather_note":"Unavailable"},
+                    warnings=["nflverse schedule only; QB, injury and weather coverage unavailable"],
+                    checked_at=pd.Timestamp.now(tz="UTC").isoformat())
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
         h = pool.submit(nfl_team_context, game["home"]["team_id"])
         a = pool.submit(nfl_team_context, game["away"]["team_id"])
@@ -5447,6 +5476,24 @@ def nflg_settlement(row):
         captured = pd.to_datetime(row.get("created_at"), utc=True, errors="coerce")
         if kickoff.tzinfo is None or pd.isna(captured) or captured >= kickoff or kickoff >= pd.Timestamp.now(tz="UTC"):
             return None
+        if own.get("provider") == "nflverse":
+            now = pd.Timestamp.now(tz="UTC")
+            if kickoff + pd.Timedelta(hours=24) > now:
+                return None
+            games = nflg_history()["games"]
+            match = games.loc[games.espn == str(game["event_id"])]
+            if len(match) != 1:
+                return None
+            final = match.iloc[0]
+            if not final.completed or abs(final.kickoff - kickoff) > pd.Timedelta(minutes=15):
+                return None
+            if any(game[side]["team_id"] != "nflverse:" + final[side + "_team"] for side in ("home", "away")):
+                return None
+            margin = int(final.home_score - final.away_score)
+            hit = margin > 0 if row["side"] == "Home" else margin < 0
+            return {"actual":margin, "result":"Push" if not margin else "Hit" if hit else "Miss",
+                    "audit":{"event_id":game["event_id"], "source":"nflverse scores, 24h delay",
+                             "scores":{"home":int(final.home_score), "away":int(final.away_score)}, "checked_at":now.isoformat()}}
         payload = nfl_json(f"{NFL_ESPN}/summary?event={game['event_id']}")
         header = payload.get("header") or {}
         if str(header.get("id")) != str(game["event_id"]):
@@ -5549,6 +5596,13 @@ def render_nflg_analyzer():
     st.caption("Team-strength baseline / Moneyline research / Beta")
     try:
         schedule = nfl_schedule(pd.Timestamp.now(tz="America/New_York").date().isoformat())
+        if schedule.get("status") == "error":
+            try:
+                schedule = nflg_schedule_backup(schedule, nflg_history(), pd.Timestamp.now(tz="UTC"))
+            except Exception as err:
+                schedule = {**schedule, "audit":schedule["audit"] + [f"nflverse unavailable: {type(err).__name__}"]}
+        if schedule.get("mode") == "nflverse backup":
+            st.caption(schedule["audit"][-1])
         if not nfl_render_schedule_status(schedule, "nflg_schedule"):
             return
         games = nflg_matchups(schedule)
@@ -7748,6 +7802,21 @@ def nbap_directory(date_key):
             "warnings": board["warnings"] + [f"Roster {r['team_id']}: {r['error']}" for _, r in batches if r["error"]] + (["Duplicate roster identities excluded"] if any(n > 1 for n in counts.values()) else [])}
 
 
+def nbap_active_directory(date_key):
+    try:
+        return nbap_directory(date_key)
+    except (ValueError, requests.RequestException) as primary:
+        try:
+            import sports_feeds
+            directory, _, _ = sports_feeds.snapshot(nbap_season(date_key)[0])
+        except Exception as backup:
+            primary.source_detail = getattr(primary, "source_detail", str(primary)) + f"\nNBA fallback: {backup}"
+            raise primary from backup
+        stamp = directory["schedule_audit"][0]["fetched_at"]
+        note = f"NBA.com backup / schedule fetched {stamp} / injuries unverified; WATCH maximum"
+        return {**directory, "warnings":[note, *directory["warnings"]]}
+
+
 def nbap_retry_rosters(date_key, failed_teams):
     nbap_directory.clear(date_key)
     nbap_board.clear(date_key)
@@ -8252,7 +8321,7 @@ def nbap_matchup(own_history, opponent_history, season, cutoff, league=None):
             "league_verified": league["verified"], "league_pace": league["pace"], "league_def_rating": league["def_rating"],
             "league_usable":usable, "league_method":league.get("method", "nba_advanced" if league["verified"] else "unavailable"),
             "league_teams":league.get("teams", 0), "reference_policy":"data_reference" if usable else "neutral_without_reference",
-            "source": "ESPN final box scores; estimated possessions. " + league["source"]}
+            "source": own_history.get("provider", "ESPN") + " final box scores; estimated possessions. " + league["source"]}
 
 
 NBAP_SOURCE_LABELS = {"current":"Current-season game logs", "prior":"Prior-season game logs",
@@ -8261,7 +8330,24 @@ NBAP_SOURCE_LABELS = {"current":"Current-season game logs", "prior":"Prior-seaso
 NBAP_LOAD_MAX_AGE_SECONDS = 600
 
 
+def nbap_backup_source(kind, identity, season, year):
+    import sports_feeds
+    value = sports_feeds.source(kind, identity, season, year)
+    if kind == "logs":
+        return pd.DataFrame(value, columns=NBAP_LOG_COLUMNS).sort_values("date", ascending=False)
+    return value
+
+
 def nbap_source_jobs(player, game, date_key):
+    if game.get("provider") == "NBA.com" or player.get("provider") == "NBA.com":
+        if game.get("provider") != player.get("provider"):
+            raise ValueError("Cannot mix NBA.com and ESPN identities")
+        year, pid = game["season"], player["espn_id"]
+        def job(kind, identity, offset=0):
+            return nbap_backup_source, (kind, identity, year, year-offset)
+        return {"current":job("logs", pid), "prior":job("logs", pid, 1),
+                "own":job("team", game["team_id"]), "opp":job("team", game["opponent_id"]),
+                "availability":job("availability", pid), "league":job("league", "NBA")}
     return {"current": (nbap_player_logs, (player["espn_id"], game["season"], date_key)),
             "prior": (nbap_player_logs, (player["espn_id"], game["season"] - 1, date_key)),
             "own": (nbap_team_history, (game["team_id"], game["season"], date_key)),
@@ -8353,6 +8439,8 @@ def nbap_clear_source(key, player, game, date_key, previous=None):
         if callable(getattr(fn, "clear", None)):
             fn.clear(*args)
     fn, args = jobs[key]
+    if fn is nbap_backup_source:
+        return
     clear(fn, *args)
     if key in ("current", "prior"):
         clear(nbap_json, f"https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/{args[0]}/gamelog?season={args[1]}")
@@ -8452,6 +8540,7 @@ def nbap_prepare_scan_snapshots(players, date_key, progress=None):
     import time
 
     bundles, remaining, shared, snapshots = {}, {}, {}, {}
+    source_timings = {}
 
     def finish_snapshot(identity):
         bundle = bundles.pop(identity)
@@ -8475,12 +8564,23 @@ def nbap_prepare_scan_snapshots(players, date_key, progress=None):
             source_key = (source, (player["espn_id"], player["team_id"], date_key) if key == "availability" else args)
             shared.setdefault(source_key, (source, args, []))[2].append((identity, key))
 
+    def load(source, args, clock):
+        clock.append(time.monotonic())
+        try:
+            return source(*args)
+        finally:
+            clock.append(time.monotonic())
+
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-        pending = {pool.submit(source, *args): (targets, time.monotonic())
-                   for source, args, targets in shared.values()}
+        pending = {}
+        for source, args, targets in shared.values():
+            queued_at, clock = time.monotonic(), []
+            pending[pool.submit(load, source, args, clock)] = (targets, queued_at, clock)
         for index, future in enumerate(concurrent.futures.as_completed(pending), 1):
-            targets, queued_at = pending.pop(future)
+            targets, queued_at, clock = pending.pop(future)
             elapsed = time.monotonic() - queued_at
+            kind = "+".join(sorted({key for _, key in targets}))
+            source_timings.setdefault(kind, []).append((clock[1] - clock[0], clock[0] - queued_at))
             for identity, key in targets:
                 bundle = bundles[identity]
                 bundle["sources"][key]["attempts"] = 1
@@ -8491,7 +8591,11 @@ def nbap_prepare_scan_snapshots(players, date_key, progress=None):
             if progress:
                 progress(.8 * index / max(1, len(shared)))
 
-    return snapshots, len(shared)
+    return snapshots, len(shared), {
+        kind: {"jobs": len(samples), "slowest": max(runtime for runtime, _ in samples),
+               "max_queue": max(wait for _, wait in samples)}
+        for kind, samples in sorted(source_timings.items())
+    }
 
 
 def nbap_loading_html(bundle):
@@ -8589,7 +8693,7 @@ def nbap_points_distribution(mean, sigma, line):
             "family": "Negative binomial" if shape else "Poisson"}
 
 
-def nbap_latest_game_sensitivity(result):
+def nbap_latest_game_sensitivity(result, prepared=None):
     """One frozen-input leave-one-out rerun, never a replacement forecast or capture."""
     logs = result["logs"]
     latest = str(logs.iloc[0].event_id)
@@ -8598,14 +8702,22 @@ def nbap_latest_game_sensitivity(result):
              "method": "Latest selected appearance removed from scoring and role history; same event, line, direction, matchup and availability; no older-game refill",
              "full_projection": result["projection"], "full_probability": result["probability"],
              "full_minutes": result["projected_minutes"]}
-    # Use the selected window only: dropping a game must not silently introduce game 41.
-    reduced_logs = logs.loc[logs.event_id.astype(str) != latest].copy()
-    if len(reduced_logs) < 5:
+    if len(logs) < 6:
         return {**check, "reason": "Fewer than five eligible appearances remain after removing the latest game"}
-    snapshot = {**result["snapshot"], "logs": reduced_logs,
-                "role_rows": [r for r in result["snapshot"].get("role_rows", []) if str(r["event_id"]) != latest]}
     try:
-        alternate = nbap_model(snapshot, "Points", result["line"], result["side"], result["line_type"], result["line_verified"], include_sensitivity=False)
+        if prepared is None:
+            # Use the selected window only; never silently refill from older games.
+            snapshot = {**result["snapshot"], "logs": logs.loc[logs.event_id.astype(str) != latest].copy(),
+                        "role_rows": [r for r in result["snapshot"].get("role_rows", []) if str(r["event_id"]) != latest]}
+            alternate = nbap_model(snapshot, "Points", result["line"], result["side"], result["line_type"], result["line_verified"], include_sensitivity=False)
+        else:
+            if "without_latest" not in prepared:
+                snapshot = {**result["snapshot"], "logs": logs.loc[logs.event_id.astype(str) != latest].copy(),
+                            "role_rows": [r for r in result["snapshot"].get("role_rows", []) if str(r["event_id"]) != latest]}
+                prepared["without_latest"] = nbap_model_inputs(snapshot)
+            inputs = prepared["without_latest"]
+            law = nbap_points_distribution(inputs["projection"], inputs["sigma"], result["line"])
+            alternate = {**inputs, "sample": len(inputs["logs"]), "probability": law[result["side"].lower()]}
     except ValueError as err:
         return {**check, "reason": str(err)}
     return {**check, "status": "available", "remaining_games": alternate["sample"],
@@ -8616,13 +8728,10 @@ def nbap_latest_game_sensitivity(result):
             "probability_change": alternate["probability"] - result["probability"]}
 
 
-def nbap_model(snapshot, market, line, side, line_type="Manual line - verify market and payout", line_verified=False, include_sensitivity=True):
-    """One points distribution and one evidence assessment for both NBA workflows."""
+def nbap_model_inputs(snapshot):
+    """Line-independent forecast, using only this frozen player-game snapshot."""
     import math
     import numpy as np
-    if nbap_market(market) is None or nfl_number(line) is None or not 0 <= float(line) <= 100 or side not in ("Over", "Under"):
-        raise ValueError("Choose full-game Points, a valid line, and Over/Under")
-    line = float(line)
     player, game = snapshot["player"], snapshot["game"]
     kickoff = pd.to_datetime(game.get("kickoff"), utc=True, errors="coerce")
     captured = pd.to_datetime(snapshot.get("captured_at"), utc=True, errors="coerce")
@@ -8770,9 +8879,6 @@ def nbap_model(snapshot, market, line, side, line_type="Manual line - verify mar
     # Additional uncertainty is between the role anchors, not a second full minutes-variance estimate.
     role_points_sd = base_projection / max(1, projected_minutes) * factor * role_anchor_sd
     sigma = math.hypot(sigma * (1 + uncertainty), role_points_sd)
-    distribution = nbap_points_distribution(projection, sigma, line)
-    over, under, push, sigma = (distribution[k] for k in ("over", "under", "push", "sigma"))
-    probability = over if side == "Over" else under
     evidence_parts = {"Sample": 20 * min(1, sample_credit / 12),
                       "Current role": role_points, "Freshness": 10 if role_freshness <= 7 and len(current) else 6 if role_freshness <= 7 else 3 if role_freshness <= 14 else 0,
                       "Matchup coverage": 20 * min(1, matchup.get("effective_games", 0) / 8) * (1 if matchup.get("league_verified") else .65),
@@ -8780,9 +8886,42 @@ def nbap_model(snapshot, market, line, side, line_type="Manual line - verify mar
                       "Data completeness": 10 + 5 * min(1, len(complete) / len(logs))}
     warning_penalty = min(8, len(snapshot.get("warnings", [])) * 2)
     confidence = int(round(max(0, min(100, sum(evidence_parts.values()) - warning_penalty))))
+    trace.append({"signal": "Role-anchor disagreement", "value": f"{role_anchor_sd:.2f} minutes SD / {role_points_sd:.2f} points SD",
+                  "effect": "Sparse current-role vs historical-anchor disagreement added in quadrature to predictive uncertainty; no probability bonus"})
+    return {"logs": logs.drop(columns="weight"), "weights": weights, "values": values, "projection": projection,
+            "projected_minutes": projected_minutes, "shot_path": shot_path, "sigma": sigma, "uncertainty": uncertainty,
+            "confidence": confidence, "evidence_parts": evidence_parts, "warning_penalty": warning_penalty,
+            "flags": flags, "gates": gates, "trace": trace, "health": health, "role_points": role_points,
+            "status": status, "unavailable": unavailable, "uncertain": uncertain,
+            "current_games": len(current), "prior_games": len(previous), "effective_n": effective_n,
+            "role_source": role_source, "role_anchor_sd": role_anchor_sd, "baseline_minutes": baseline_minutes,
+            "role_weight": role_weight if len(current) or len(preseason) else 0.0, "sample_credit": sample_credit,
+            "historical_avg": float(values.mean()), "stability": max(0, 1 - observed_sigma / max(1, average("PTS")))}
+
+
+def nbap_model(snapshot, market, line, side, line_type="Manual line - verify market and payout", line_verified=False, include_sensitivity=True, prepared=None):
+    """Apply the same full-game forecast and exact-quote gates in both NBA workflows."""
+    import numpy as np
+    if nbap_market(market) is None or nfl_number(line) is None or not 0 <= float(line) <= 100 or side not in ("Over", "Under"):
+        raise ValueError("Choose full-game Points, a valid line, and Over/Under")
+    line = float(line)
+    player = snapshot["player"]
+    if prepared is None:
+        inputs = nbap_model_inputs(snapshot)
+    else:
+        if "full" not in prepared:
+            prepared["full"] = nbap_model_inputs(snapshot)
+        inputs = prepared["full"]
+    projection, projected_minutes = inputs["projection"], inputs["projected_minutes"]
+    flags, gates, trace = (list(inputs[k]) for k in ("flags", "gates", "trace"))
+    confidence, health = inputs["confidence"], inputs["health"]
+    distribution = nbap_points_distribution(projection, inputs["sigma"], line)
+    over, under, push, sigma = (distribution[k] for k in ("over", "under", "push", "sigma"))
+    probability = over if side == "Over" else under
     score = int(round(.7 * probability * 100 + .3 * confidence))
     model_action = "PLAY" if probability >= .70 and confidence >= 75 and score >= 80 else "WATCH" if probability >= .55 and confidence >= 50 and score >= 65 else "PASS"
-    if uncertain or len(current) < 5 or role_points < 12 or health["return_watch"]:
+    uncertain, unavailable, status = (inputs[k] for k in ("uncertain", "unavailable", "status"))
+    if uncertain or inputs["current_games"] < 5 or inputs["role_points"] < 12 or health["return_watch"]:
         gates.append("Action ceiling WATCH: current regular-season role or availability not established")
         if model_action == "PLAY":
             model_action = "WATCH"
@@ -8810,35 +8949,34 @@ def nbap_model(snapshot, market, line, side, line_type="Manual line - verify mar
         score = min(score, 64)
     elif action == "WATCH":
         score = min(score, 79)
-    raw = float(np.dot(weights, values > line if side == "Over" else values < line))
-    hits = int(sum(values > line if side == "Over" else values < line))
-    trace.append({"signal": "Role-anchor disagreement", "value": f"{role_anchor_sd:.2f} minutes SD / {role_points_sd:.2f} points SD",
-                  "effect": "Sparse current-role vs historical-anchor disagreement added in quadrature to predictive uncertainty; no probability bonus"})
-    trace.append({"signal": "Predictive distribution", "value": f"{distribution['family']}; mean {projection:.2f}; SD {sigma:.2f}; base uncertainty +{uncertainty:.0%}", "effect": f"Over {over:.1%}; Under {under:.1%}; Push {push:.1%}; nonnegative integer outcomes with mean equal to projection; side selected without automatic switching"})
+    values, weights, logs = (inputs[k] for k in ("values", "weights", "logs"))
+    clears = values > line if side == "Over" else values < line
+    raw, hits = float(np.dot(weights, clears)), int(sum(clears))
+    trace.append({"signal": "Predictive distribution", "value": f"{distribution['family']}; mean {projection:.2f}; SD {sigma:.2f}; base uncertainty +{inputs['uncertainty']:.0%}", "effect": f"Over {over:.1%}; Under {under:.1%}; Push {push:.1%}; nonnegative integer outcomes with mean equal to projection; side selected without automatic switching"})
     result = {"version": NBA_POINTS_MODEL_VERSION, "player": player["name"], "label": player["label"], "market": "Points", "line": line, "side": side,
-            "projection": projection, "projected_minutes": projected_minutes, "shot_path": shot_path, "probability": probability, "over": over, "under": under, "push": push,
-            "confidence": confidence, "confidence_parts": evidence_parts, "score": score, "base_score": int(round(.7 * probability * 100 + .3 * confidence)), "action": action,
-            "model_action": model_action, "flags": flags, "gates": gates, "trace": trace, "logs": logs.drop(columns="weight"), "sample": len(logs), "hits": hits,
-            "raw": raw, "historical_avg": float(values.mean()), "stability": max(0, 1 - observed_sigma / max(1, average("PTS"))),
-            "current_games": len(current), "prior_games": len(previous), "effective_sample": effective_n, "role_source": role_source,
+            "projection": projection, "projected_minutes": projected_minutes, "shot_path": inputs["shot_path"], "probability": probability, "over": over, "under": under, "push": push,
+            "confidence": confidence, "confidence_parts": dict(inputs["evidence_parts"]), "score": score, "base_score": int(round(.7 * probability * 100 + .3 * confidence)), "action": action,
+            "model_action": model_action, "flags": flags, "gates": gates, "trace": trace, "logs": logs, "sample": len(logs), "hits": hits,
+            "raw": raw, "historical_avg": inputs["historical_avg"], "stability": inputs["stability"],
+            "current_games": inputs["current_games"], "prior_games": inputs["prior_games"], "effective_sample": inputs["effective_n"], "role_source": inputs["role_source"],
             "line_type": line_type, "line_verified": bool(line_verified), "snapshot": snapshot, "snapshot_at": snapshot["captured_at"], "sigma": sigma,
-            "distribution_family": distribution["family"], "role_anchor_sd": role_anchor_sd,
-            "historical_minutes_anchor": baseline_minutes, "role_weight": role_weight if len(current) or len(preseason) else 0.0,
-            "sample_credit": sample_credit, "latest_game_weight": float(weights[0])}
-    result["health_context"] = health
+            "distribution_family": distribution["family"], "role_anchor_sd": inputs["role_anchor_sd"],
+            "historical_minutes_anchor": inputs["baseline_minutes"], "role_weight": inputs["role_weight"],
+            "sample_credit": inputs["sample_credit"], "latest_game_weight": float(weights[0])}
+    result["health_context"] = dict(health)
     result["minutes_sensitivity"] = nbap_minutes_sensitivity(result)
     result["entry_blockers"] = entry_blockers
-    result["evidence_warning_penalty"] = warning_penalty
+    result["evidence_warning_penalty"] = inputs["warning_penalty"]
     if include_sensitivity:
-        result["latest_game_sensitivity"] = nbap_latest_game_sensitivity(result)
-        result["uncertainty_audit"] = nbap_uncertainty_audit(result)
+        result["latest_game_sensitivity"] = nbap_latest_game_sensitivity(result, prepared)
+        result["uncertainty_audit"] = nbap_uncertainty_audit(result, prepared)
     return result
 
 
 def nbap_debug(result):
     snapshot, game = result["snapshot"], result["snapshot"]["game"]
     lines = ["PROPIQ NBA POINTS DEBUGGER", f"Model: {result['version']} (heuristic model; prospective calibration pending)",
-             f"Player: {result['player']} | ESPN {snapshot['player']['espn_id']} | roster {snapshot['player']['team_id']} / game {game['team_id']}",
+             f"Player: {result['player']} | {game.get('provider', 'ESPN')} {snapshot['player']['espn_id']} | roster {snapshot['player']['team_id']} / game {game['team_id']}",
              f"Event: {game['game_id']} | {game['team']} vs {game['opponent']} | {game['kickoff']} | regular season {game['season'] - 1}-{str(game['season'])[-2:]}",
              f"Market: Points {result['side']} {result['line']:g} | {result['line_type']} | exact quote verified: {result['line_verified']}",
              f"History: {result['hits']}/{result['sample']} hit (unweighted); weighted {result['raw']:.1%}; {result['current_games']} current-team / {result['prior_games']} prior season; effective {result['effective_sample']:.1f}",
@@ -9068,15 +9206,19 @@ def nbap_health_html(result):
     return f"<section class='nba-health {'attention' if attention else ''}' aria-label='Player injury and availability'>{''.join(body)}</section>"
 
 
-def nbap_uncertainty_audit(result):
+def nbap_uncertainty_audit(result, prepared=None):
     """Frozen pregame stress scenarios; never fitted, captured separately, or promoted."""
     import math
+    intervals = {} if prepared is None else prepared.setdefault("intervals", {})
+
     def scenario(name, scale):
         law = nbap_points_distribution(result["projection"], result["sigma"] * scale, result["line"])
         item = {"name":name, "projection":result["projection"], "sigma":law["sigma"],
                 "over":law["over"], "under":law["under"], "push":law["push"],
                 "probability":law["over"] if result["side"] == "Over" else law["under"]}
-        item["interval"] = nbap_model_interval(item)
+        if name not in intervals:
+            intervals[name] = nbap_model_interval(item)
+        item["interval"] = list(intervals[name])
         return item
     return {"version":"nba-uncertainty-shadow-v1", "generated_at":pd.Timestamp.now(tz="UTC").isoformat(),
             "policy":"Same point mean and exact quote; finite-sample SD x sqrt(1 + 1/effective N), and SD x1.20 stress. Both are heuristic research scenarios; active forecast and entry gates unchanged.",
@@ -9160,6 +9302,19 @@ def nbap_settlement(row):
     if not event or not player or nbap_market(row.get("market") or row.get("Matchup")) is None:
         return {"actual": None, "void": False}
     try:
+        if event.startswith("nba:") or player.startswith("nba:"):
+            if not (event.startswith("nba:002") and len(event)==14 and event[4:].isdigit() and player.startswith("nba:")):
+                return {"actual": None, "void": False}
+            import sports_feeds
+            season = 2001 + int(event[7:9])
+            logs = sports_feeds.source("logs", player, nbap_season(pd.Timestamp.now(tz="UTC"))[0], season)
+            found = [r for r in logs if r["event_id"] == event]
+            if len(found) != 1:
+                return {"actual": None, "void": False}
+            actual = found[0]["PTS"]
+            return {"actual":actual, "void":False, "audit":{"version":"nba-final-log-v1", "source":"NBA.com final game logs",
+                    "event_id":event, "player_id":player, "completed":True, "played":True, "phase":2,
+                    "market":"Points", "actual":actual, "checked_at":pd.Timestamp.now(tz="UTC").isoformat()}}
         payload = nbap_json(f"{NBAP_ESPN}/summary?event={event}")
         header = payload.get("header", {})
         comp = (header.get("competitions") or [{}])[0]
@@ -9303,7 +9458,7 @@ def render_nbap_analyzer():
     render_workspace_heading("NBA", "Player research", "Full-game points")
     try:
         with st.spinner("Loading NBA games and current rosters..."):
-            directory = nbap_directory(_cache_date())
+            directory = nbap_active_directory(_cache_date())
     except Exception as err:
         st.error(f"NBA roster/schedule coverage unavailable: {err}")
         report = nbap_preflight_debug(err, _cache_date())
@@ -9312,6 +9467,8 @@ def render_nbap_analyzer():
         failed = [r["team_id"] for r in getattr(err, "roster_audit", []) if r.get("error")]
         st.button("Retry roster lookup", key="nbap_retry_rosters", on_click=nbap_retry_rosters, args=(_cache_date(), failed))
         return
+    if directory.get("provider") == "NBA.com":
+        st.warning(directory["warnings"][0])
     if directory["warnings"]:
         with st.expander("Data coverage"):
             st.code("\n".join(directory["warnings"]), language=None)
@@ -9435,6 +9592,7 @@ def nbap_scan(props, directory, direction, reduced, prepare=None, progress=None)
 
     started = time.perf_counter()
     matched, audit, snapshots, unique = [], [], {}, set()
+    prepared, source_timings = {}, {}
     for p in props:
         label = f"{p.get('player')} | {p.get('stat')} | {p.get('line')} | {p.get('projection_id', '')}"
         try:
@@ -9448,7 +9606,7 @@ def nbap_scan(props, directory, direction, reduced, prepare=None, progress=None)
     matched_at = time.perf_counter()
     date_key = _cache_date()
     if prepare is None:
-        snapshots, source_jobs = nbap_prepare_scan_snapshots(jobs, date_key, progress)
+        snapshots, source_jobs, source_timings = nbap_prepare_scan_snapshots(jobs, date_key, progress)
     else:
         source_jobs = None
         with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
@@ -9463,7 +9621,8 @@ def nbap_scan(props, directory, direction, reduced, prepare=None, progress=None)
     sources_at = time.perf_counter()
     results = []
     for index, (prop, player, game, label) in enumerate(matched):
-        snapshot = snapshots[(player["espn_id"], game["game_id"])]
+        identity = (player["espn_id"], game["game_id"])
+        snapshot = snapshots[identity]
         if isinstance(snapshot, Exception):
             audit.append(label + " | EXCLUDED | " + str(snapshot))
             continue
@@ -9476,7 +9635,9 @@ def nbap_scan(props, directory, direction, reduced, prepare=None, progress=None)
                     continue
                 unique.add(key)
                 verified = prop.get("slate_source") == "live" and not prop.get("line_verification_required")
-                result = nbap_model(snapshot, "Points", prop["line"], side, "Reduced payout - verify exact entry return" if is_reduced else "Standard payout", verified)
+                result = nbap_model(snapshot, "Points", prop["line"], side,
+                                    "Reduced payout - verify exact entry return" if is_reduced else "Standard payout",
+                                    verified, prepared=prepared.setdefault(identity, {}))
                 result["projection_id"] = prop.get("projection_id")
                 results.append(result)
                 audit.append(label + f" | {side} | {result['action']} {result['score']} | chance {result['probability']:.1%} | evidence {result['confidence']} | " + "; ".join(result["gates"] + result["flags"]))
@@ -9488,7 +9649,9 @@ def nbap_scan(props, directory, direction, reduced, prepare=None, progress=None)
         progress(1.0)
     return {"version": NBA_POINTS_MODEL_VERSION, "results": results, "audit": audit, "warnings": directory["warnings"],
             "schedule_audit": directory.get("schedule_audit", []),
-            "player_games": len(jobs), "source_jobs": source_jobs,
+            "player_games": len(jobs), "source_jobs": source_jobs, "source_timings": source_timings,
+            "prepared_player_games": sum("full" in item for item in prepared.values()),
+            "prepared_sensitivity_runs": sum("without_latest" in item for item in prepared.values()),
             "timings": {"Quote matching": matched_at - started, "Player inputs": sources_at - matched_at,
                         "Model evaluation": time.perf_counter() - sources_at},
             "captured": len(props), "matched": len(matched), "generated": pd.Timestamp.now(tz="UTC").isoformat()}
@@ -9529,6 +9692,7 @@ def render_nbap_scanner():
     requested = st.button("Scan NBA points", key="nbap_scan_button", type="primary", use_container_width=True)
     retry = st.session_state.pop("nbap_scan_retry", False)
     status = st.empty()
+    capture_started = None
 
     def show_status(message, state="idle"):
         status.markdown(f"<div class='edge-scan-state is-{state}' role='status'>{escape(message)}</div>", unsafe_allow_html=True)
@@ -9539,41 +9703,45 @@ def render_nbap_scanner():
         st.session_state.pop("nbap_scan_error", None)
         stage, date_key = "Schedule and rosters", _cache_date()
         started = time.perf_counter()
-        progress = None
+        bar = None
         try:
             with st.spinner("Loading NBA quotes and verified regular-season games..."):
-                directory = nbap_directory(date_key)
-                directory_at = time.perf_counter()
+                directory = nbap_active_directory(date_key)
+                quotes_started = time.perf_counter()
                 stage = "PrizePicks quotes"
                 props = fetch_all_pp_props("NBA")
                 quotes_at = time.perf_counter()
-                stage = "Player analysis"
-                progress = st.progress(0.0)
-                scan = nbap_scan(props, directory, direction, reduced, progress=progress.progress)
-                analysed_at = time.perf_counter()
-                scan["timings"] = {"Schedule and rosters": directory_at - started,
-                                   "PrizePicks quotes": quotes_at - directory_at,
-                                   **scan.get("timings", {})}
-                scan["filters"] = filters
-                st.session_state.nbap_scan = scan
-                stage = "Prediction capture"
-                nbap_capture(scan["results"], "edge_scanner")
-                finished = time.perf_counter()
-                scan["timings"].update({"Prediction capture": finished - analysed_at, "Total scan": finished - started})
+            stage = "Player analysis"
+            bar = st.progress(0.0)
+            last_percent = -5
+
+            def on_progress(fraction):
+                nonlocal last_percent
+                percent = min(100, round(fraction * 100))
+                if percent >= last_percent + 5 or percent == 100:
+                    last_percent = percent
+                    label = "Loading verified player inputs" if fraction < .8 else "Evaluating exact lines and sides"
+                    bar.progress(fraction, text=f"{label} ({percent}%)")
+
+            scan = nbap_scan(props, directory, direction, reduced, progress=on_progress)
+            if directory.get("provider") == "NBA.com":
+                scan["source_notice"] = directory["warnings"][0]
+            scan["timings"] = {"Schedule and rosters": quotes_started - started, "PrizePicks quotes": quotes_at - quotes_started,
+                               **scan.get("timings", {})}
+            scan["filters"] = filters
+            st.session_state.nbap_scan = scan
+            capture_started = started
         except Exception as err:
             st.session_state.nbap_scan_error = {"message": str(err), "stage": stage, "date": date_key,
                 "failed_teams": [r["team_id"] for r in getattr(err, "roster_audit", []) if r.get("error")],
                 "report": nbap_scan_error_report(err, date_key, stage)}
         finally:
-            if progress is not None:
-                progress.empty()
+            if bar is not None:
+                bar.empty()
     failure = st.session_state.get("nbap_scan_error")
     if failure:
-        if failure["stage"] == "Prediction capture":
-            st.warning("NBA scan completed, but predictions could not be saved to the learning report.")
-        else:
-            label = "Live data unavailable" if failure["stage"] in ("Schedule and rosters", "PrizePicks quotes") else "NBA scan stopped"
-            st.error(f"{label} ({failure['stage']}): {failure['message']}")
+        label = "Live data unavailable" if failure["stage"] in ("Schedule and rosters", "PrizePicks quotes") else "NBA scan stopped"
+        st.error(f"{label} ({failure['stage']}): {failure['message']}")
         with st.expander("Scanner loading debugger - copy report", expanded=True):
             st.code(failure["report"], language=None)
             st.download_button("Download scanner loading report", failure["report"], "nba-scanner-loading-debug.txt", key="nbap_scan_error_report")
@@ -9583,6 +9751,8 @@ def render_nbap_scanner():
     if not scan:
         show_status("Scan unavailable" if failure else "No scan yet")
         return
+    if scan.get("source_notice"):
+        st.warning(scan["source_notice"])
     scan_at = pd.to_datetime(scan.get("generated"), utc=True, errors="coerce")
     scan_stamp = scan_at.tz_convert("America/New_York").strftime("%b %d, %I:%M %p ET") if pd.notna(scan_at) else ""
     show_status(f"Last scan: {scan_stamp}" if scan_stamp else "Scan complete", "complete")
@@ -9598,6 +9768,19 @@ def render_nbap_scanner():
         st.info("No current candidates passed the evidence and event checks. Open the debugger for every exclusion, including preseason and unsupported markets.")
     board_items = [research_board_item(r, "NBA") for r in visible]
     _selected, _inspector = render_research_board(board_items, "nba")
+    if capture_started is not None:
+        # Send the ranked board before serializing/saving the learning ledger.
+        capture_at = time.perf_counter()
+        scan["timings"]["Results board ready"] = capture_at - capture_started
+        try:
+            with st.spinner("Saving pregame decisions to Results..."):
+                nbap_capture(scan["results"], "edge_scanner")
+        except Exception as err:
+            scan["capture_error"] = nbap_scan_error_report(err, _cache_date(), "Prediction capture")
+        finished = time.perf_counter()
+        scan["timings"].update({"Prediction capture": finished - capture_at, "Total scan": finished - capture_started})
+    if scan.get("capture_error"):
+        st.warning("NBA scan completed, but predictions could not be saved to the learning report.")
     for index, result in enumerate(visible):
         if index != _selected:
             continue
@@ -9617,6 +9800,10 @@ def render_nbap_scanner():
                             "", "SCAN TIMING (seconds; after page startup, includes cache hits)",
                             *[f"{name}: {seconds:.2f}" for name, seconds in scan.get("timings", {}).items()],
                             f"Player-games: {scan.get('player_games', 'N/A')} | Unique source jobs including cache hits: {scan.get('source_jobs', 'N/A')}",
+                            f"Shared model builds: {scan.get('prepared_player_games', 'N/A')} active | {scan.get('prepared_sensitivity_runs', 'N/A')} latest-game checks",
+                            *[f"{kind}: {stats['jobs']} jobs | slowest source {stats['slowest']:.2f}s | longest queue {stats['max_queue']:.2f}s"
+                              for kind, stats in scan.get("source_timings", {}).items()],
+                            *([scan["capture_error"]] if scan.get("capture_error") else []),
                             "Sides and alternate lines from the same player/game are correlated evaluations, not independent outcomes.",
                             "", "DISPLAYED ORDER", "Rank | Player | Score | Action | Exact prop",
                             *[f"{i + 1} | {r['player']} | {int(round(r['score']))} | {r['action']} | Points {r['side']} {r['line']:g}" for i, r in enumerate(board_items)],
