@@ -7803,9 +7803,22 @@ def nbap_directory(date_key):
 
 
 def nbap_active_directory(date_key):
+    import os
+    tank_error = None
+    if os.getenv("RAPIDAPI_KEY", "").strip():
+        try:
+            import sports_feeds
+            return sports_feeds.tank_directory(nbap_season(date_key)[0])
+        except Exception as err:
+            tank_error = str(err) if str(err).startswith("Tank01 ") else type(err).__name__
     try:
-        return nbap_directory(date_key)
+        directory = nbap_directory(date_key)
+        if tank_error:
+            return {**directory, "warnings":[f"Tank01 unavailable ({tank_error}); using ESPN", *directory["warnings"]]}
+        return directory
     except (ValueError, requests.RequestException) as primary:
+        if tank_error:
+            primary.source_detail = getattr(primary, "source_detail", str(primary)) + f"\nTank01: {tank_error}"
         try:
             import sports_feeds
             directory, _, _ = sports_feeds.snapshot(nbap_season(date_key)[0])
@@ -8338,7 +8351,37 @@ def nbap_backup_source(kind, identity, season, year):
     return value
 
 
+def nbap_tank_source(kind, identity, season, events=(), pid=None):
+    import sports_feeds
+    if kind == "availability":
+        report = identity.get("injury_report") or {}
+        status = report.get("designation") or "Unknown"
+        return {"status":status, "verified":False, "source":"Tank01 roster",
+                "note":f"Tank01: {status}. {report.get('description') or 'No dated game-day clearance'}",
+                "raw_status":report.get("designation") or "Unlisted",
+                "detail":report.get("description") or "", "fetched_at":identity["fetched_at"]}
+    if kind == "league":
+        return {"pace":100., "def_rating":114., "verified":False, "usable":False,
+                "source":"Tank01 team sample only; no league reference. Matchup multiplier held neutral."}
+    data = sports_feeds.tank_history(identity, season, events)
+    if kind == "team":
+        return data
+    logs = [p for p in data["players"] if p["player_id"] == pid]
+    return pd.DataFrame(logs, columns=NBAP_LOG_COLUMNS).sort_values("date", ascending=False)
+
+
 def nbap_source_jobs(player, game, date_key):
+    if "Tank01" in (game.get("provider"), player.get("provider")):
+        if game.get("provider") != player.get("provider") or player["team_id"] != game["team_id"]:
+            raise ValueError("Tank01 player and game must share a verified team and provider")
+        year, tid = game["season"], game["team_id"]
+        own = tuple(map(tuple,game["history"]))
+        opp = tuple(map(tuple,game["opponent_history"]))
+        return {"current":(nbap_tank_source, ("logs",tid,year,own,player["espn_id"])),
+                "own":(nbap_tank_source, ("team",tid,year,own)),
+                "opp":(nbap_tank_source, ("team",game["opponent_id"],year,opp)),
+                "availability":(nbap_tank_source, ("availability",player,year)),
+                "league":(nbap_tank_source, ("league","NBA",year))}
     if game.get("provider") == "NBA.com" or player.get("provider") == "NBA.com":
         if game.get("provider") != player.get("provider"):
             raise ValueError("Cannot mix NBA.com and ESPN identities")
@@ -8439,7 +8482,7 @@ def nbap_clear_source(key, player, game, date_key, previous=None):
         if callable(getattr(fn, "clear", None)):
             fn.clear(*args)
     fn, args = jobs[key]
-    if fn is nbap_backup_source:
+    if fn in (nbap_backup_source, nbap_tank_source):
         return
     clear(fn, *args)
     if key in ("current", "prior"):
@@ -9001,7 +9044,7 @@ def nbap_debug(result):
               f"Injury: {availability.get('injury') or 'Not specified'}", f"Report: {availability.get('note', 'Unavailable')}",
               f"Source: {availability.get('source', 'Unavailable')} | reported UTC: {availability.get('reported_at') or 'Unknown'} | checked UTC: {availability.get('fetched_at') or 'Unknown'}",
               f"Feed timestamp UTC: {availability.get('feed_timestamp') or 'Unknown'}",
-              f"ESPN estimated return date: {availability.get('expected_return') or 'Not supplied'} (not clearance)",
+              f"{game.get('provider', 'ESPN')} estimated return date: {availability.get('expected_return') or 'Not supplied'} (not clearance)",
               f"Return context: {health.get('return_label', 'Unverified')} | {health.get('return_detail', '')}",
               f"Explicit minutes restriction: {health.get('restriction', False)} | reported limit: {health.get('reported_minutes_limit')}"]
     lines += [f"Source warning: {w}" for w in availability.get("warnings", [])]
@@ -9302,6 +9345,15 @@ def nbap_settlement(row):
     if not event or not player or nbap_market(row.get("market") or row.get("Matchup")) is None:
         return {"actual": None, "void": False}
     try:
+        if event.startswith("tank:") or player.startswith("tank:"):
+            import sports_feeds
+            actual = sports_feeds.tank_points(event, player)
+            if actual is None:
+                return {"actual":None, "void":False}
+            return {"actual":actual, "void":False, "audit":{"version":"tank-final-box-v1",
+                    "source":"Tank01 final box score", "event_id":event, "player_id":player,
+                    "completed":True, "played":True, "phase":2, "market":"Points", "actual":actual,
+                    "checked_at":pd.Timestamp.now(tz="UTC").isoformat()}}
         if event.startswith("nba:") or player.startswith("nba:"):
             if not (event.startswith("nba:002") and len(event)==14 and event[4:].isdigit() and player.startswith("nba:")):
                 return {"actual": None, "void": False}
@@ -9467,7 +9519,7 @@ def render_nbap_analyzer():
         failed = [r["team_id"] for r in getattr(err, "roster_audit", []) if r.get("error")]
         st.button("Retry roster lookup", key="nbap_retry_rosters", on_click=nbap_retry_rosters, args=(_cache_date(), failed))
         return
-    if directory.get("provider") == "NBA.com":
+    if directory.get("provider") in ("NBA.com", "Tank01"):
         st.warning(directory["warnings"][0])
     if directory["warnings"]:
         with st.expander("Data coverage"):
@@ -9724,7 +9776,7 @@ def render_nbap_scanner():
                     bar.progress(fraction, text=f"{label} ({percent}%)")
 
             scan = nbap_scan(props, directory, direction, reduced, progress=on_progress)
-            if directory.get("provider") == "NBA.com":
+            if directory.get("provider") in ("NBA.com", "Tank01"):
                 scan["source_notice"] = directory["warnings"][0]
             scan["timings"] = {"Schedule and rosters": quotes_started - started, "PrizePicks quotes": quotes_at - quotes_started,
                                **scan.get("timings", {})}
