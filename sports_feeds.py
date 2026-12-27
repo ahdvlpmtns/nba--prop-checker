@@ -3,6 +3,8 @@ import base64
 import gzip
 import json
 import os
+import re
+from concurrent.futures import ThreadPoolExecutor
 import threading
 import time
 from collections import defaultdict
@@ -258,6 +260,182 @@ def source(kind, identity, season, year):
     if year not in seasons:
         raise ValueError("Prior-season logs unavailable")
     return seasons[year][1].get(identity, [])
+
+
+_tank_host = "tank01-fantasy-stats.p.rapidapi.com"
+_tank_locks = defaultdict(threading.Lock)
+_tank_cache = {}
+_tank_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="tank-box")
+_tank_pause = 0
+
+
+def tank_read(gid=None):
+    """Single-flight per game across users, lines, settlement and both analyzer paths."""
+    global _tank_pause
+    key = "tank-v1-" + (gid or "teams")
+    ttl = 180 * 86400 if gid else 3 * 3600
+    with _tank_locks[key]:
+        now = utcnow()
+        expiry, data, error = _tank_cache.get(key, (0, None, None))
+        if time.monotonic() < expiry:
+            if error:
+                raise ValueError(error)
+            return data
+
+        def fetch():
+            global _tank_pause
+            token = os.getenv("RAPIDAPI_KEY", "").strip()
+            if not token or time.monotonic() < _tank_pause:
+                raise ValueError("Tank01 unavailable or quota paused")
+            endpoint = "getNBABoxScore" if gid else "getNBATeams"
+            params = {"gameID":gid} if gid else {"rosters":"true", "schedules":"true"}
+            response = requests.get(f"https://{_tank_host}/{endpoint}", params=params,
+                headers={"X-RapidAPI-Host":_tank_host, "X-RapidAPI-Key":token},
+                timeout=12, allow_redirects=False)
+            left = response.headers.get("x-ratelimit-requests-remaining", "")
+            if response.status_code in (401,403,429) or (left.isdigit() and int(left) <= 30):
+                _tank_pause = time.monotonic() + 86400
+            if response.status_code != 200:
+                raise ValueError(f"Tank01 HTTP {response.status_code}")
+            body = response.json()["body"]
+            if gid:
+                tank_box(body, gid)
+            elif not isinstance(body, list) or len(body) != 30 or not all(t.get("Roster") and t.get("teamSchedule") for t in body):
+                raise ValueError("Incomplete Tank01 directory")
+            return pd.DataFrame([{"body":body}])
+
+        try:
+            rows, stamp, origin = cached_rows(key, ttl, fetch, now)
+            data = rows[0]["body"], stamp, origin
+        except Exception as exc:
+            error = str(exc) if str(exc).startswith("Tank01 ") else f"Tank01 {key}: {type(exc).__name__}"
+            _tank_cache[key] = time.monotonic()+600, None, error
+            raise ValueError(error) from exc
+        _tank_cache[key] = time.monotonic()+ttl-(utcnow()-pd.Timestamp(stamp)).total_seconds(), data, None
+        return data
+
+
+def tank_directory(season):
+    teams, stamp, origin = tank_read()
+    now = utcnow()
+    codes = {str(t["teamID"]):t["teamAbv"] for t in teams}
+    if len(codes) != 30 or len(set(codes.values())) != 30:
+        raise ValueError("Ambiguous Tank01 teams")
+    aliases = {"GS":"GSW","PHO":"PHX","SA":"SAS","NY":"NYK","NO":"NOP","WAS":"WSH","UTA":"UTAH"}
+    players, games, schedule = defaultdict(list), [], defaultdict(list)
+    for team in teams:
+        code, tid = team["teamAbv"], str(team["teamID"])
+        for key, p in team["Roster"].items():
+            if not key.isdigit() or str(p.get("playerID")) != key or p.get("team") != code or str(p.get("teamID")) != tid or not p.get("longName"):
+                continue
+            name = p["longName"]
+            players[key].append(dict(name=name, label=f"{name} ({code})", espn_id="tank:"+key,
+                team_id="tank:"+tid, team=code, image="", roster_status="active", provider="Tank01",
+                injury_report=p.get("injury") or {}, fetched_at=stamp))
+        for gid, row in team["teamSchedule"].items():
+            if row.get("seasonType") != "Regular Season" or row.get("gameStatus") not in (None,"Scheduled","Completed"):
+                continue
+            home, away = str(row.get("teamIDHome")), str(row.get("teamIDAway"))
+            if (tid not in (home,away) or home == away or home not in codes or away not in codes
+                    or gid != row.get("gameID") or gid != f"{row.get('gameDate')}_{codes[away]}@{codes[home]}"
+                    or (row.get("home"),row.get("away")) != (codes[home],codes[away])):
+                continue
+            start = pd.to_datetime(pd.to_numeric(row.get("gameTime_epoch"), errors="coerce"), unit="s", utc=True, errors="coerce")
+            if (pd.isna(start) or start.year + (start.month >= 9) != season
+                    or start.tz_convert("America/New_York").strftime("%Y%m%d") != row["gameDate"]
+                    or (start > now and row.get("gameStatus") == "Completed")):
+                continue
+            schedule[gid].append((start, home, away, tid, team))
+    past = defaultdict(list)
+    for gid, pair in schedule.items():
+        start, home, away = pair[0][:3]
+        if len(pair)!=2 or pair[1][:3]!=pair[0][:3] or {r[3] for r in pair}!={home,away}:
+            continue
+        for _, _, _, tid, team in pair:
+            if start < now - pd.Timedelta(hours=4):
+                past[tid].append((start.isoformat(),gid,home,away))
+            elif now < start <= now + pd.Timedelta(days=15):
+                opp = away if tid == home else home
+                code = codes[tid]
+                games.append(dict(sport="NBA", provider="Tank01", game_id="tank:"+gid, team_id="tank:"+tid,
+                    opponent_id="tank:"+opp, team=code, opponent=codes[opp], kickoff=start.isoformat(),
+                    season=season, phase=2, venue="home" if tid==home else "away",
+                    game_name=f"{codes[away]} @ {codes[home]}", team_aliases=[code, aliases.get(code,""),
+                    team["teamName"], team["teamCity"]+" "+team["teamName"]]))
+    for game in games:
+        for field, side in (("history","team_id"),("opponent_history","opponent_id")):
+            game[field] = tuple(sorted(past[game[side][5:]],reverse=True)[:12])
+    pool = [v[0] for v in players.values() if len(v)==1]
+    if not games or not pool:
+        raise ValueError("No verified Tank01 games or players")
+    notice = (f"Tank01 · roster and schedule fetched {stamp} ({origin}). Last 12 team games this season only. "
+              "No league benchmark: defense and pace are descriptive only. Participation unverified: WATCH maximum.")
+    return dict(provider="Tank01", players=pool, games=sorted(games,key=lambda g:g["kickoff"]),
+                warnings=[notice], roster_audit=[], schedule_audit=[dict(provider="Tank01",fetched_at=stamp,source=origin)])
+
+
+def tank_box(box, gid):
+    if (box.get("gameID") != gid or box.get("gameStatus") != "Completed"
+            or gid != f"{box['gameDate']}_{box['away']}@{box['home']}"):
+        raise ValueError("Tank01 final game not verified")
+    teams, logs = {}, {}
+    for side in ("home","away"):
+        team = box["teamStats"][box[side]]
+        tid = str(box["teamID"+side.title()])
+        pts = int(team["pts"])
+        poss = int(team["fga"])+.44*int(team["fta"])-int(team["OffReb"])+int(team["TOV"])
+        if str(team["teamID"]) != tid or pts != int(box[side+"Pts"]) or not 40 < poss < 200:
+            raise ValueError("Invalid team box")
+        teams[tid] = (pts,poss,side)
+    if len(teams)!=2:
+        raise ValueError("Invalid team pair")
+    fields = dict(PTS="pts", FGA="fga", FGM="fgm", FG3A="tptfga", FG3M="tptfgm", FTA="fta", FTM="ftm", AST="ast", REB="reb")
+    for pid, p in box["playerStats"].items():
+        tid = str(p.get("teamID"))
+        if tid not in teams or p.get("gameID") != gid or str(p.get("playerID")) != pid:
+            raise ValueError("Invalid player identity")
+        if not p.get("mins") or float(p["mins"]) <= 0:
+            continue
+        stats = {k:int(p[v]) for k,v in fields.items()}
+        if (min(stats.values()) < 0 or stats["PTS"] != 2*stats["FGM"]+stats["FG3M"]+stats["FTM"]
+                or not 0 < float(p["mins"]) <= 75):
+            raise ValueError("Invalid player box")
+        logs["tank:"+pid] = dict(stats, MIN=float(p["mins"]), team_id="tank:"+tid)
+    for tid,(pts,_,_) in teams.items():
+        if sum(p["PTS"] for p in logs.values() if p["team_id"]=="tank:"+tid) != pts:
+            raise ValueError("Incomplete player box")
+    return teams, logs
+
+
+def tank_history(identity, season, events):
+    tid = identity[5:]
+    rows, players, warnings = [], [], []
+    futures = [_tank_pool.submit(tank_read, e[1]) for e in events]
+    for (start,gid,home,away), future in zip(events,futures):
+        try:
+            teams, logs = tank_box(future.result()[0],gid)
+            if teams[home][2]!="home" or teams[away][2]!="away":
+                raise ValueError("Team mismatch")
+            opp = away if tid==home else home
+            event = dict(event_id="tank:"+gid, team_id=identity, opponent_id="tank:"+opp,
+                         season=season, phase=2, date=pd.Timestamp(start), venue=teams[tid][2])
+            poss = (teams[tid][1]+teams[opp][1])/2
+            own = {pid:p for pid,p in logs.items() if p["team_id"]==identity}
+            minutes = sum(p["MIN"] for p in own.values())
+            if not 220 <= minutes <= 365:
+                raise ValueError("Incomplete minutes")
+            rows.append(dict(event, pace=poss*240/minutes, def_rating=100*teams[opp][0]/poss))
+            players.extend(dict(event, player_id=pid, **p) for pid,p in own.items())
+        except (ValueError,KeyError,TypeError) as err:
+            warnings.append(f"Box {gid}: {err}")
+    return dict(provider="Tank01",teams=rows,players=players,warnings=warnings)
+
+
+def tank_points(event, player):
+    if not re.fullmatch(r"tank:\d{8}_[A-Z]{2,3}@[A-Z]{2,3}",event) or not re.fullmatch(r"tank:\d+",player):
+        return None
+    gid = event[5:]
+    return tank_box(tank_read(gid)[0],gid)[1].get(player,{}).get("PTS")
 
 
 if __name__ == "__main__":
