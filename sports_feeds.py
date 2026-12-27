@@ -267,6 +267,20 @@ _tank_locks = defaultdict(threading.Lock)
 _tank_cache = {}
 _tank_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="tank-box")
 _tank_pause = 0
+_tank_remaining = None
+_tank_profiles = {}
+_tank_metrics_lock = threading.Lock()
+
+
+def tank_status():
+    with _tank_metrics_lock:
+        remaining = _tank_remaining
+    quota = "quota not reported" if remaining is None else f"{remaining} requests remaining at last check"
+    if remaining is not None and remaining <= 100:
+        quota = "Low quota: " + quota
+    if time.monotonic() < _tank_pause:
+        quota += " (live requests paused)"
+    return quota + (" · Supabase configured" if store_settings() else " · memory cache only")
 
 
 def tank_read(gid=None):
@@ -283,7 +297,7 @@ def tank_read(gid=None):
             return data
 
         def fetch():
-            global _tank_pause
+            global _tank_pause, _tank_remaining
             token = os.getenv("RAPIDAPI_KEY", "").strip()
             if not token or time.monotonic() < _tank_pause:
                 raise ValueError("Tank01 unavailable or quota paused")
@@ -293,6 +307,9 @@ def tank_read(gid=None):
                 headers={"X-RapidAPI-Host":_tank_host, "X-RapidAPI-Key":token},
                 timeout=12, allow_redirects=False)
             left = response.headers.get("x-ratelimit-requests-remaining", "")
+            if left.isdigit():
+                with _tank_metrics_lock:
+                    _tank_remaining = int(left)
             if response.status_code in (401,403,429) or (left.isdigit() and int(left) <= 30):
                 _tank_pause = time.monotonic() + 86400
             if response.status_code != 200:
@@ -330,6 +347,8 @@ def tank_directory(season):
                 continue
             name = p["longName"]
             players[key].append(dict(name=name, label=f"{name} ({code})", espn_id="tank:"+key,
+                aliases=sorted({p[k] for k in ("espnName","nbaComName","bRefName") if p.get(k)}),
+                espn_crosswalk=str(p.get("espnID") or ""),
                 team_id="tank:"+tid, team=code, image="", roster_status="active", provider="Tank01",
                 injury_report=p.get("injury") or {}, fetched_at=stamp))
         for gid, row in team["teamSchedule"].items():
@@ -369,7 +388,7 @@ def tank_directory(season):
     if not games or not pool:
         raise ValueError("No verified Tank01 games or players")
     notice = (f"Tank01 · roster and schedule fetched {stamp} ({origin}). Last 12 team games this season only. "
-              "No league benchmark: defense and pace are descriptive only. Participation unverified: WATCH maximum.")
+              "Unverified participation limits recommendations to WATCH.")
     return dict(provider="Tank01", players=pool, games=sorted(games,key=lambda g:g["kickoff"]),
                 warnings=[notice], roster_audit=[], schedule_audit=[dict(provider="Tank01",fetched_at=stamp,source=origin)])
 
@@ -394,7 +413,9 @@ def tank_box(box, gid):
         tid = str(p.get("teamID"))
         if tid not in teams or p.get("gameID") != gid or str(p.get("playerID")) != pid:
             raise ValueError("Invalid player identity")
-        if not p.get("mins") or float(p["mins"]) <= 0:
+        # Tank01 sometimes lists a zero-point player with no recorded minutes.
+        # Exclude the row, not the game; team point totals must still reconcile.
+        if not p.get("mins") or p["mins"] == "--" or float(p["mins"]) <= 0:
             continue
         stats = {k:int(p[v]) for k,v in fields.items()}
         if (min(stats.values()) < 0 or stats["PTS"] != 2*stats["FGM"]+stats["FG3M"]+stats["FTM"]
@@ -425,10 +446,45 @@ def tank_history(identity, season, events):
             if not 220 <= minutes <= 365:
                 raise ValueError("Incomplete minutes")
             rows.append(dict(event, pace=poss*240/minutes, def_rating=100*teams[opp][0]/poss))
+            # Both sides of one final contribute, even if only one team has props.
+            with _tank_metrics_lock:
+                for team_id in teams:
+                    mins = sum(p["MIN"] for p in logs.values() if p["team_id"]=="tank:"+team_id)
+                    if 220 <= mins <= 365:
+                        _tank_profiles[season,team_id,gid] = (event["date"],poss,mins,teams[team_id][0])
             players.extend(dict(event, player_id=pid, **p) for pid,p in own.items())
         except (ValueError,KeyError,TypeError) as err:
             warnings.append(f"Box {gid}: {err}")
     return dict(provider="Tank01",teams=rows,players=players,warnings=warnings)
+
+
+def tank_league(season):
+    """Use only paired finals already loaded, never spend quota on a league sweep."""
+    now = utcnow()
+    pairs = defaultdict(dict)
+    with _tank_metrics_lock:
+        for (year,tid,gid), (date,poss,mins,pts) in _tank_profiles.items():
+            if year == season and 0 < (now-date).total_seconds() <= 30*86400:
+                pairs[gid][tid] = (poss,mins,pts)
+    counts = defaultdict(int)
+    possessions = minutes = points = 0
+    for pair in pairs.values():
+        if len(pair) != 2:
+            continue
+        for tid,(poss,mins,pts) in pair.items():
+            counts[tid] += 1
+            possessions += poss
+            minutes += mins
+            points += pts
+    games = sum(counts.values())
+    pace = 240*possessions/minutes if minutes else 0
+    rating = 100*points/possessions if possessions else 0
+    usable = len(counts)==30 and min(counts.values())>=3 and 60 <= pace <= 160 and 50 <= rating <= 200
+    source = f"Tank01 cached finals, last 30 days: {len(counts)}/30 teams, {games//2} games"
+    return dict(usable=usable, verified=False, method="tank_box_estimate", teams=len(counts),
+                team_games=games, checked_at=now.isoformat(), pace=pace if usable else 100.,
+                def_rating=rating if usable else 114.,
+                source=source+("; estimated league pace and rating" if usable else "; insufficient coverage, neutral matchup"))
 
 
 def tank_points(event, player):
