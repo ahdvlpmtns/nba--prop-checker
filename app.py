@@ -8351,18 +8351,61 @@ def nbap_backup_source(kind, identity, season, year):
     return value
 
 
+@st.cache_data(ttl=600, show_spinner=False)
+def nbap_tank_injury_feed():
+    try:
+        payload = nbap_json(f"{NBAP_ESPN}/injuries")
+        if payload.get("status","success") == "success" and isinstance(payload.get("injuries"),list):
+            return payload
+    except (ValueError,requests.RequestException):
+        pass
+    return {}
+
+
+def nbap_tank_report(player, status):
+    pid = player.get("espn_crosswalk","")
+    if not pid.isdigit() or status.lower() not in ("unknown","available","probable"):
+        return None
+    payload = nbap_tank_injury_feed()
+    stamp = pd.to_datetime(payload.get("timestamp"),utc=True,errors="coerce")
+    now = pd.Timestamp.now(tz="UTC")
+    if pd.isna(stamp) or not 0 <= (now-stamp).total_seconds() <= 21600:
+        return None
+    team = {"PHO":"PHX","GS":"GSW","NO":"NOP","NY":"NYK","SA":"SAS"}.get(player["team"],player["team"])
+    names = {nfl_name(n) for n in [player["name"],*player.get("aliases",[])]}
+    matches = []
+    for group in payload["injuries"]:
+        for item in group.get("injuries",[]):
+            athlete = item.get("athlete") or {}
+            if nbap_injury_player_id(athlete) != pid:
+                continue
+            tid = str((athlete.get("team") or {}).get("id") or group.get("id") or "")
+            if NBAP_TEAM_LABELS.get(tid) != team or nfl_name(athlete.get("displayName")) not in names:
+                return None
+            matches.append(nbap_injury_report(item,"ESPN injury feed",{"espn_id":pid}))
+    if len(matches)!=1:
+        return None
+    row = matches[0]
+    date = pd.to_datetime(row["reported_at"],utc=True,errors="coerce")
+    if pd.isna(date) or not 0 <= (now-date).total_seconds() <= 21600 or row["status"]=="Unknown":
+        return None
+    return dict(row, verified=True, reports=[row], fetched_at=now.isoformat(), feed_timestamp=stamp.isoformat())
+
+
 def nbap_tank_source(kind, identity, season, events=(), pid=None):
     import sports_feeds
     if kind == "availability":
         report = identity.get("injury_report") or {}
         status = report.get("designation") or "Unknown"
+        current = nbap_tank_report(identity,status)
+        if current:
+            return current
         return {"status":status, "verified":False, "source":"Tank01 roster",
                 "note":f"Tank01: {status}. {report.get('description') or 'No dated game-day clearance'}",
                 "raw_status":report.get("designation") or "Unlisted",
                 "detail":report.get("description") or "", "fetched_at":identity["fetched_at"]}
     if kind == "league":
-        return {"pace":100., "def_rating":114., "verified":False, "usable":False,
-                "source":"Tank01 team sample only; no league reference. Matchup multiplier held neutral."}
+        return sports_feeds.tank_league(season)
     data = sports_feeds.tank_history(identity, season, events)
     if kind == "team":
         return data
@@ -8550,7 +8593,15 @@ def nbap_load_sources(player, game, date_key, previous=None, retry_keys=None, on
             key = futures[future]
             nbap_finish_source(bundle, key, future, time.monotonic() - started[key])
             notify()
+    if game.get("provider") == "Tank01":
+        nbap_finish_tank_league(bundle, nbap_tank_source("league","NBA",game["season"]))
+        notify()
     return bundle
+
+
+def nbap_finish_tank_league(bundle, league):
+    bundle["loaded"]["league"] = league
+    bundle["sources"]["league"].update(nbap_source_status("league",league))
 
 
 def nbap_snapshot_from_sources(player, game, bundle):
@@ -8629,11 +8680,19 @@ def nbap_prepare_scan_snapshots(players, date_key, progress=None):
                 bundle["sources"][key]["attempts"] = 1
                 nbap_finish_source(bundle, key, future, elapsed)
                 remaining[identity] -= 1
-                if not remaining[identity]:
+                if not remaining[identity] and players[identity][1].get("provider")!="Tank01":
                     finish_snapshot(identity)
             if progress:
                 progress(.8 * index / max(1, len(shared)))
 
+    # Freeze one league estimate after all matched teams have loaded.
+    references = {}
+    for identity in list(bundles):
+        season = players[identity][1]["season"]
+        if season not in references:
+            references[season] = nbap_tank_source("league","NBA",season)
+        nbap_finish_tank_league(bundles[identity],references[season])
+        finish_snapshot(identity)
     return snapshots, len(shared), {
         kind: {"jobs": len(samples), "slowest": max(runtime for runtime, _ in samples),
                "max_queue": max(wait for _, wait in samples)}
@@ -8895,7 +8954,8 @@ def nbap_model_inputs(snapshot):
     factor = float(np.clip(matchup.get("factor", 1), .94, 1.06))
     projection = max(0, base_projection * factor)
     if not matchup.get("league_verified"):
-        flags.append("ESPN season-total league estimate used; not NBA Advanced pace" if matchup.get("league_usable")
+        flags.append("Tank01 recent league estimate used; not NBA Advanced pace" if matchup.get("league_usable") and matchup.get("league_method")=="tank_box_estimate"
+                     else "ESPN season-total league estimate used; not NBA Advanced pace" if matchup.get("league_usable")
                      else "League reference unavailable; matchup adjustment held neutral" if matchup.get("reference_policy") == "neutral_without_reference"
                      else "Current league reference unavailable; weak matchup priors used")
     if matchup.get("current_games", 0) < 3:
@@ -9631,7 +9691,15 @@ def nbap_match_quote(prop, directory):
         if nfl_name(prop.get("team")) not in {nfl_name(v) for v in g["team_aliases"] if v} or abs((pd.Timestamp(g["kickoff"]) - start).total_seconds()) > 900:
             continue
         for p in directory["players"]:
-            if p["team_id"] == g["team_id"] and nfl_name(p["name"]) == nfl_name(prop.get("player")):
+            if p["team_id"] != g["team_id"]:
+                continue
+            name = nfl_name(prop.get("player"))
+            names = {nfl_name(p["name"])}
+            if p.get("provider")=="Tank01":
+                names.update(nfl_name(n) for n in p.get("aliases",[]) if n)
+                if name.endswith("jr"):
+                    names.update(n+"jr" for n in list(names) if not n.endswith(("jr","sr")))
+            if name and name in names:
                 matches.append((p, g))
     if len(matches) != 1:
         raise ValueError("Player, current team and exact regular-season event could not be uniquely matched")
@@ -9778,6 +9846,10 @@ def render_nbap_scanner():
             scan = nbap_scan(props, directory, direction, reduced, progress=on_progress)
             if directory.get("provider") in ("NBA.com", "Tank01"):
                 scan["source_notice"] = directory["warnings"][0]
+            if directory.get("provider") == "Tank01":
+                import sports_feeds
+                scan["source_notice"] += " " + sports_feeds.tank_status()
+                scan["warnings"] = [scan["source_notice"], sports_feeds.tank_league(nbap_season(date_key)[0])["source"]]
             scan["timings"] = {"Schedule and rosters": quotes_started - started, "PrizePicks quotes": quotes_at - quotes_started,
                                **scan.get("timings", {})}
             scan["filters"] = filters
