@@ -4403,6 +4403,18 @@ div[class*="st-key-research_player_"] [data-testid="stHorizontalBlock"] {display
 .research-row-avatar span {display:grid;place-items:center;height:100%;font:600 18px var(--font-display);color:var(--accent);}
 .research-row-avatar img {position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:top;font-size:0;}
 .research-row-line span {display:block;font:12px/1.4 var(--font-body);color:var(--text2);margin-top:4px;overflow-wrap:anywhere;}
+.line-ladder {font:600 15px/1.35 var(--font-body);font-variant-numeric:tabular-nums;color:var(--text)}
+.line-row {display:grid;grid-template-columns:1.45fr 1fr 1fr .85fr;gap:12px;padding:14px 12px;align-items:center;border-bottom:1px solid var(--border);text-align:right}
+.line-row span:first-child {text-align:left}
+.line-row span {min-width:0;overflow-wrap:anywhere}
+.line-row small,.line-head {display:block;font-size:13px;font-weight:500;color:var(--text2)}
+.line-row.line-head {display:grid;padding-block:8px}
+.line-row.chosen {background:#67eed110;box-shadow:inset 3px 0 var(--accent);color:var(--accent)}
+.line-row i {display:block;height:4px;background:var(--accent);margin:5px 0 0 auto;border-radius:2px}
+@media(max-width:540px){
+  .line-row {gap:5px;font-size:13px;padding:12px 5px 12px 8px;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) minmax(0,1fr) minmax(0,.85fr)}
+  .line-row small,.line-row.line-head {font-size:11px}
+}
 .watch-title {display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:6px;font:15px var(--font-body);color:var(--text2)}
 .watch-title strong {color:var(--text);font:700 20px var(--font-display)}
 .watch-title span {font-variant-numeric:tabular-nums}
@@ -7008,7 +7020,7 @@ def render_cfb_scanner():
         st.download_button("Download debugger", report, "cfb-scanner-debug.txt", key="cfb_debug_download")
 
 
-NBA_POINTS_MODEL_VERSION = "nba-points-v2.4-workload-mix-beta"
+NBA_POINTS_MODEL_VERSION = "nba-points-v2.5-shot-profile-beta"
 NBAP_ESPN = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
 NBAP_LOG_COLUMNS = ["event_id", "date", "season", "phase", "team_id", "opponent_id", "venue", "MIN", "PTS", "FGM", "FGA", "FG3M", "FG3A", "FTM", "FTA", "REB", "AST"]
 # Display-only ESPN team labels; never used to match a forecast or roster.
@@ -8139,6 +8151,9 @@ def nbap_parse_box(payload):
                 teams.append({"event_id": eid, "date": date, "season": int(season["year"]), "phase": int(season["type"]), "team_id": tid,
                               "opponent_id": opp, "pace": possessions * 48 / (48 + 5 * max(0, period - 4)),
                               "def_rating": 100 * stats_by_team[opp][1] / possessions, "points_allowed": stats_by_team[opp][1], "points": score})
+    for team in teams:
+        team["allowed_makes"] = [(p.get("FGM"), p.get("FG3M"), p.get("FTM"))
+                                 for p in players if p["team_id"] == team["opponent_id"]]
     return {"players": players, "teams": teams}
 
 
@@ -8441,7 +8456,26 @@ def nbap_matchup(own_history, opponent_history, season, cutoff, league=None):
     usable = bool(league.get("usable", league.get("verified", False)))
     if not usable:
         factor = pace_factor = defense_factor = 1.0
-    return {"factor": factor, "pace_factor": pace_factor, "defense_factor": defense_factor, "own_pace": own[0], "opponent_pace": opp[0],
+    profiles = {}
+    for row in sorted(opponent_history.get("teams", []), key=lambda r:r["date"], reverse=True):
+        if (row["team_id"] != opponent_history["team_id"] or row["phase"] != 2
+                or row["season"] != season or row["date"] >= cutoff or not row.get("event_id")):
+            continue
+        try:
+            makes = np.asarray(row.get("allowed_makes", []), dtype=float)
+            if makes.ndim != 2 or makes.shape[1] != 3 or not np.isfinite(makes).all() or (makes < 0).any() or (makes[:,0] < makes[:,1]).any():
+                continue
+            fg, three, ft = makes.sum(axis=0)
+            mix = np.array([2*(fg-three), 3*three, ft])
+            if mix.sum() > 0 and mix.sum() == row.get("points_allowed"):
+                profiles[row["event_id"]] = mix
+        except (ValueError, TypeError):
+            continue
+        if len(profiles) == 8:
+            break
+    return {"allowed_mix": np.sum(list(profiles.values()),axis=0).tolist() if profiles else [],
+            "profile_games": len(profiles),
+            "factor": factor, "pace_factor": pace_factor, "defense_factor": defense_factor, "own_pace": own[0], "opponent_pace": opp[0],
             "opponent_def_rating": opp[1], "current_games": opp[2], "games": opp[3], "effective_games": opp[2] + .25 * (opp[3] - opp[2]),
             "league_verified": league["verified"], "league_pace": league["pace"], "league_def_rating": league["def_rating"],
             "league_usable":usable, "league_method":league.get("method", "nba_advanced" if league["verified"] else "unavailable"),
@@ -8983,6 +9017,48 @@ def nbap_latest_game_sensitivity(result, prepared=None):
             "probability_change": alternate["probability"] - result["probability"]}
 
 
+def nbap_shot_adjustments(current, matchup):
+    """Per-minute effects independent of quote, direction and projected workload."""
+    import numpy as np
+    n = int(matchup.get("profile_games", 0))
+    allowed = np.asarray(matchup.get("allowed_mix", []), dtype=float)
+    profile = regression = 0.
+    fit = f"{n} opponent games; need 5 verified games and player shooting data"
+    trend = "Need 5 recent and at least 4 earlier complete current-team games"
+    rows = current.sort_values("date", ascending=False)
+    def totals(frame):
+        attempts = np.array([frame.FGA.sum()-frame.FG3A.sum(), frame.FG3A.sum(), frame.FTA.sum()])
+        makes = np.array([frame.FGM.sum()-frame.FG3M.sum(), frame.FG3M.sum(), frame.FTM.sum()])
+        return attempts, makes, frame.MIN.sum()
+    if len(rows) >= 5:
+        a, m, minutes = totals(rows)
+        priors = np.array([40.,35.,20.])
+        rates = (m + priors * [.52,.35,.78]) / (a + priors)
+        points = np.array([2.,3.,1.]) * rates
+        scoring = a * points / minutes
+        if n >= 5 and allowed.shape == (3,) and np.isfinite(allowed).all() and (allowed >= 0).all() and allowed.sum() and scoring.sum():
+            # Center on a heuristic scoring mix so a typical profile gets no second defense boost.
+            ref = np.array([.48,.36,.16])
+            defense = allowed / allowed.sum()
+            player = scoring / scoring.sum()
+            interaction = (player-ref) @ (defense/ref-1)
+            profile = float(scoring.sum()*np.clip(.2*n/(n+10)*interaction,-.03,.03))
+            fmt = lambda x: "/".join(f"{v:.0%}" for v in x)
+            fit = f"2P/3P/FT scoring shares: player {fmt(player)}, allowed {fmt(defense)} ({n} games); heuristic reference 48/36/16; not individual defender tracking"
+        if len(rows) >= 9:
+            recent, made, rm = totals(rows.head(5))
+            prior, old, pm = totals(rows.iloc[5:])
+            volume = float((recent/rm-prior/pm) @ points)
+            # Only damp conversion swings with attempts in both windows; keep volume intact.
+            eligible = (recent >= 10) & (prior >= 10)
+            gap = made/recent.clip(min=1) - old/prior.clip(min=1)
+            swing = float((recent/rm * [2,3,1] * np.where(eligible,gap,0)).sum())
+            if abs(swing)*36 >= 3:
+                regression = float(np.clip(-.08*swing,-1/36,1/36))
+            trend = f"L5 vs previous {len(rows)-5} per 36: volume {36*volume:+.1f} pts, conversion {36*swing:+.1f} pts ({int(eligible.sum())}/3 types with 10+ attempts each window)"
+    return [("Shot profile matchup",fit,profile),("Shooting regression",trend,regression)]
+
+
 def nbap_model_inputs(snapshot):
     """Line-independent forecast, using only this frozen player-game snapshot."""
     import math
@@ -9144,7 +9220,12 @@ def nbap_model_inputs(snapshot):
     confidence = int(round(max(0, min(100, sum(evidence_parts.values()) - warning_penalty))))
     trace.append({"signal": "Role-anchor disagreement", "value": f"{role_anchor_sd:.2f} minutes SD / {role_points_sd:.2f} points SD",
                   "effect": "Sparse current-role vs historical-anchor disagreement added in quadrature to predictive uncertainty; no probability bonus"})
-    return {"logs": logs.drop(columns="weight"), "weights": weights, "values": values, "projection": projection,
+    valid = complete.loc[(complete.season == game["season"]) & (complete.team_id == game["team_id"])
+                         & (complete.MIN > 0) & (complete.FG3M >= 0) & (complete.FTM >= 0)
+                         & (complete.FGA-complete.FG3A >= complete.FGM-complete.FG3M)
+                         & (complete.PTS == 2*complete.FGM+complete.FG3M+complete.FTM)]
+    return {"shot_adjustments": nbap_shot_adjustments(valid, matchup),
+            "logs": logs.drop(columns="weight"), "weights": weights, "values": values, "projection": projection,
             "projected_minutes": projected_minutes, "shot_path": shot_path, "sigma": sigma, "uncertainty": uncertainty,
             "confidence": confidence, "evidence_parts": evidence_parts, "warning_penalty": warning_penalty,
             "flags": flags, "gates": gates, "trace": trace, "health": health, "role_points": role_points,
@@ -9206,6 +9287,14 @@ def nbap_model(snapshot, market, line, side, line_type="Manual line - verify mar
             effect=f"{trial['note']} · 40% weight: {inputs['projected_minutes']:.2f} to {projected_minutes:.2f} min; {inputs['projection']:.2f} to {projection:.2f} pts including opportunity; SD {inputs['sigma']:.2f} to {distribution['sigma']:.2f}"))
     else:
         trace.append(dict(signal="Workload and scoring mix",value="Unavailable",effect="Base workload retained; need six complete current-team games"))
+    v24 = distribution
+    for signal, detail, rate in inputs["shot_adjustments"]:
+        delta = rate * projected_minutes
+        projection += delta
+        trace.append(dict(signal=signal, value=detail, effect=f"{delta:+.2f} pts · bounded heuristic"))
+    projection = max(0.,projection)
+    if any(rate for _,_,rate in inputs["shot_adjustments"]):
+        distribution = nbap_points_distribution(projection,v24["sigma"],line)
     over, under, push, sigma = (distribution[k] for k in ("over", "under", "push", "sigma"))
     probability = over if side == "Over" else under
     score = int(round(.7 * probability * 100 + .3 * confidence))
@@ -9286,6 +9375,8 @@ def nbap_model(snapshot, market, line, side, line_type="Manual line - verify mar
     result["health_context"] = dict(health)
     result["absence_note"] = note
     result["workload_trial"] = trial
+    if v24["push"] < 1:
+        result["baseline_v24"] = v24[side.lower()]/(1-v24["push"])
     if baseline["push"] < 1:
         result["baseline_v23"] = baseline[side.lower()]/(1-baseline["push"])
     result["minutes_sensitivity"] = nbap_minutes_sensitivity(result)
@@ -9685,6 +9776,7 @@ def nbap_prediction_result(result):
             "latest_game_sensitivity": result.get("latest_game_sensitivity"),
             "nba_health_context":result.get("health_context"), "nba_availability_report":replay["snapshot"]["availability"],
             "nba_baseline_v23":result.get("baseline_v23"),
+            "nba_baseline_v24":result.get("baseline_v24"),
             "nba_minutes_sensitivity":result.get("minutes_sensitivity"),
             "nba_uncertainty_audit":result.get("uncertainty_audit"), "nba_source_audit":result["snapshot"].get("source_audit", {}),
             "evidence_warning_penalty":result.get("evidence_warning_penalty"),
@@ -10007,6 +10099,137 @@ def nbap_render_watchlist():
                           on_click=nbap_watch_toggle, args=(old,))
 
 
+def nbap_value_quotes(result, props, directory):
+    """Use the scanner's full-directory identity checks, independent of board filters."""
+    import math
+    snap = result["snapshot"]
+    identity = str(snap["player"]["espn_id"]), str(snap["game"]["game_id"])
+    quotes = set()
+    for prop in props:
+        try:
+            player, game = nbap_match_quote(prop, directory)
+            if (str(player["espn_id"]), str(game["game_id"])) != identity:
+                continue
+            reduced = is_reduced_payout_line(prop)
+            if reduced and result["side"] != "Over":
+                continue
+            line = float(prop["line"])
+            if math.isfinite(line) and 0 <= line <= 100:
+                verified = prop.get("slate_source") == "live" and not prop.get("line_verification_required")
+                quotes.add((line, "Reduced" if reduced else "Standard", bool(verified)))
+        except (ValueError, TypeError, KeyError):
+            continue
+    return sorted(quotes)
+
+
+def nbap_value_rows(result, quotes):
+    """Reprice thresholds against one frozen points distribution, never the entry score."""
+    side = result["side"]
+    direction = 1 if side == "Over" else -1
+    selected = float(result["line"])
+    kind = result["line_type"].lower()
+    payout = "Reduced" if "reduced" in kind else "Standard" if "standard" in kind else "Manual"
+    available = {}
+    for line, category, verified in quotes:
+        available[line, category] = verified or available.get((line,category), False)
+    available.setdefault((selected, payout), None)
+    rows = []
+    for (line, category), verified in available.items():
+        law = nbap_points_distribution(result["projection"], result["sigma"], line)
+        p = law[side.lower()]
+        rows.append(dict(line=line, payout=category, verified=verified, selected=(line,category)==(selected,payout),
+                         chance=p, push=law["push"], cushion=direction*(result["projection"]-line),
+                         delta=p-result["probability"]))
+    return sorted(rows, key=lambda r:(direction*r["line"],not r["selected"],r["payout"]))
+
+
+def nbap_value_return(row, multiplier, conditional):
+    """All-or-nothing gross return per unit, with no push/reversion assumptions."""
+    if row["push"] or conditional is None or not 0 <= conditional <= 1:
+        return None, None
+    joint = row["chance"] * conditional
+    fair = 1/joint if joint else None
+    return fair, joint*multiplier-1 if multiplier is not None and multiplier >= 1 else None
+
+
+def nbap_render_value(result, key):
+    import hashlib
+    snap = result["snapshot"]
+    identity = (snap["player"]["espn_id"], snap["game"]["game_id"], result["side"],
+                result["line"], result["line_type"], result["snapshot_at"], result["version"])
+    token = hashlib.sha256(repr(identity).encode()).hexdigest()[:24]
+    state = st.session_state
+    if pd.Timestamp(snap["game"]["kickoff"]) <= pd.Timestamp.now(tz="UTC"):
+        st.caption("Game started · Pregame comparison closed.")
+        return
+    data = state.get("nba_value_data", {})
+    opened = data.get("token") == token
+    if st.button("Refresh lines" if opened else "Compare points lines", icon=":material/compare_arrows:",
+                 key=f"{key}_compare_{token}", use_container_width=True):
+        try:
+            with st.spinner("Matching same-game points lines..."):
+                directory = nbap_active_directory(_cache_date())
+                quotes = nbap_value_quotes(result, fetch_all_pp_props("NBA"), directory)
+            data = dict(token=token, quotes=quotes, checked=pd.Timestamp.now(tz="UTC").isoformat())
+        except Exception:
+            data = dict(token=token, quotes=[], failed=True)
+        state.nba_value_data = data
+    if data.get("token") != token:
+        return
+    quotes = data["quotes"]
+    if data.get("failed"):
+        st.warning("Couldn’t refresh the slate. Showing only your original analysis.")
+    elif not quotes:
+        st.caption("No matching lines found for this side. Only the original analysis is shown.")
+    else:
+        st.caption(f"Slate checked {hub_timestamp(data['checked'])} · Quotes may be cached. Projection from {hub_timestamp(result['snapshot_at'])}.")
+    rows = nbap_value_rows(result, quotes)
+    side = result["side"]
+    markup = ["<div class='line-ladder'><div class='line-row line-head'><span>Points</span><span>Chance</span><span>Change</span><span>Cushion</span></div>"]
+    for row in rows:
+        status = " · Original" if row["verified"] is None else " · Unverified" if not row["verified"] else ""
+        change = "Base" if row["selected"] else f"{100*row['delta']:+.1f} pp"
+        push = f"<small>{row['push']:.1%} push</small>" if row["push"] else ""
+        markup.append(f"""<div class="line-row {'chosen' if row['selected'] else ''}">
+<span>{side} {row['line']:g}<small>{row['payout']}{status}</small></span>
+<span>{row['chance']:.1%}<i style="width:{row['chance']:.3%}"></i>{push}</span>
+<span>{change}</span><span>{row['cushion']:+.1f}</span></div>""")
+    st.markdown("".join(markup)+"</div>", unsafe_allow_html=True)
+    st.caption("Change is in percentage points versus the selected line. Cushion is in points. Availability and entry restrictions still apply.")
+    reference = next(r for r in rows if r["selected"])
+    if reference["payout"] == "Reduced" and not reference["push"]:
+        alternatives = [r for r in rows if r["payout"] == "Standard" and r["verified"] and not r["push"] and r["chance"] > 0]
+        if alternatives and reference["verified"]:
+            alt = min(alternatives, key=lambda r:abs(r["line"]-reference["line"]))
+            ratio = reference["chance"]/alt["chance"]
+            st.write(f"Standard {side} {alt['line']:g} needs {ratio:.2f}× the reduced line’s total return to match it, assuming unchanged odds for the other legs and an all-or-nothing entry.")
+    with st.expander("Compare payouts · Estimated return"):
+        st.caption("All-or-nothing only. Enter the total return including stake for each exact entry. No flex, refunds or reversion payouts.")
+        mode = st.selectbox("Payout format", ["Multi-pick", "Standalone"], key=f"value_mode_{token}")
+        other = 100.0
+        if mode == "Multi-pick":
+            other = st.number_input("Chance all other legs win if this leg hits (%)", min_value=0., max_value=100.,
+                                    value=None, step=1., key=f"value_rest_{token}")
+            st.caption("Assumes the same conditional chance for every line. Leave blank if unknown.")
+        for row in rows:
+            label = f"{side} {row['line']:g} · {row['payout']}"
+            if row["push"]:
+                st.caption(label + " · Push possible; exact settlement rules required.")
+                continue
+            if not row["verified"]:
+                st.caption(label + " · No verified quote in this lookup.")
+                continue
+            multiplier = st.number_input(label + " · total return (×)", min_value=1., value=None, step=.01,
+                                         key=f"value_x_{token}_{mode}_{row['line']}_{row['payout']}")
+            fair, ev = nbap_value_return(row, multiplier, None if other is None else other/100)
+            if other is not None:
+                text = f"Break-even {fair:.3f}×" if fair else "No finite break-even"
+                if ev is not None:
+                    text += f" · Estimated net per $1: {ev:+.3f}"
+                st.write(text)
+        st.caption("Scenario estimates only. The model is not yet calibrated; payout labels alone do not establish value.")
+
+
 def nbap_render_result(result, key):
     import html
     import json
@@ -10045,6 +10268,7 @@ def nbap_render_result(result, key):
     st.caption("NBA model calibration pending · Entry Score is a decision index, not a win probability.")
     if result.get("absence_note"):
         st.caption(result["absence_note"])
+    nbap_render_value(result, key)
     item = nbap_watch_snapshot(result)
     watching = nbap_watch_id(item) in st.session_state.get("nba_watch", {})
     st.button("Watching · Remove" if watching else "Watch in Picks", icon=":material/visibility:", key=f"{key}_watch",
@@ -10071,10 +10295,15 @@ def nbap_render_result(result, key):
         st.caption("Diagnostic scenarios hold scoring rate and SD constant. They do not change the active forecast or recommendation.")
     if result.get("workload_trial"):
         trial = result["workload_trial"]
-        with st.expander("Minutes and scoring mix · v2.4"):
+        with st.expander("Minutes and scoring mix"):
             st.caption(trial["mix"])
             st.dataframe(pd.DataFrame(trial["rows"]),hide_index=True,use_container_width=True)
             st.caption(trial["note"] + ". These scenarios contribute 40% of the final projection.")
+    with st.expander("Shot matchup and shooting trends · v2.5"):
+        for row in result["trace"]:
+            if row["signal"] in ("Shot profile matchup", "Shooting regression"):
+                st.markdown(f"**{row['signal']}** · {row['effect']}")
+                st.caption(row["value"])
     render_recent_performance(
         result["logs"].PTS, result["line"], result["side"], result["logs"].date, key=f"{key}_trend",
         opponents=[("vs " if r.venue == "home" else "@ " if r.venue == "away" else "")
@@ -11875,7 +12104,7 @@ def build_model_prediction_rows(results: list, scan_id: str,
             "sample_credit", "latest_game_weight", "latest_game_sensitivity",
             "nba_replay_input",
             "nba_uncertainty_audit", "nba_source_audit", "evidence_warning_penalty",
-            "nba_health_context", "nba_availability_report", "nba_minutes_sensitivity", "nba_absence_shadow_v1", "nba_workload_mix_v1", "nba_baseline_v23",
+            "nba_health_context", "nba_availability_report", "nba_minutes_sensitivity", "nba_absence_shadow_v1", "nba_workload_mix_v1", "nba_baseline_v23", "nba_baseline_v24",
             "entry_blockers",
             "nfl_game_snapshot", "nfl_game_price",
             "nba_game_snapshot", "nba_game_price",
@@ -13223,6 +13452,7 @@ def _learning_nba_validation(predictions: list, version: str, source: str = "All
                      "absence_shadow":shadow,
                      "workload_mix":signals.get("nba_workload_mix_v1"),
                      "baseline_v23":signals.get("nba_baseline_v23"),
+                     "baseline_v24":signals.get("nba_baseline_v24"),
                      "prob":prob, "actual":outcome, "brier":(prob - outcome) ** 2,
                      "status":status, "line_type":line_type, "source":str(selected.get("source") or "Unknown"),
                      "return_context":str(health.get("return_label") or "Return context unavailable"),
@@ -13253,7 +13483,12 @@ def _learning_nba_validation_report(audit: dict) -> tuple:
     rows = audit["rows"]
     overall = _learning_nba_validation_summary(rows, "All source-verified outcomes")
     table = [overall] if overall else []
-    paired_live = [r for r in rows if type(r.get("baseline_v23")) in (int,float) and 0 <= r["baseline_v23"] <= 1]
+    paired = [r for r in rows if type(r.get("baseline_v24")) in (int,float) and 0 <= r["baseline_v24"] <= 1]
+    if paired:
+        previous = [dict(r,prob=r["baseline_v24"],brier=(r["baseline_v24"]-r["actual"])**2) for r in paired]
+        table.extend([_learning_nba_validation_summary(paired,"Matched: v2.5 live"),
+                      _learning_nba_validation_summary(previous,"Matched: v2.4 baseline")])
+    paired_live = [r for r in rows if r.get("baseline_v24") is None and type(r.get("baseline_v23")) in (int,float) and 0 <= r["baseline_v23"] <= 1]
     if paired_live:
         previous = [dict(r,prob=r["baseline_v23"],brier=(r["baseline_v23"]-r["actual"])**2) for r in paired_live]
         table.extend([_learning_nba_validation_summary(paired_live,"Matched: v2.4 live"),
