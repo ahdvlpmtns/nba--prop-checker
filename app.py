@@ -4403,6 +4403,36 @@ div[class*="st-key-research_player_"] [data-testid="stHorizontalBlock"] {display
 .research-row-avatar span {display:grid;place-items:center;height:100%;font:600 18px var(--font-display);color:var(--accent);}
 .research-row-avatar img {position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:top;font-size:0;}
 .research-row-line span {display:block;font:12px/1.4 var(--font-body);color:var(--text2);margin-top:4px;overflow-wrap:anywhere;}
+.watch-title {display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:6px;font:15px var(--font-body);color:var(--text2)}
+.watch-title strong {color:var(--text);font:700 20px var(--font-display)}
+.watch-title span {font-variant-numeric:tabular-nums}
+div[class*="st-key-watch_row_"] {border-top:1px solid var(--border);padding:16px 0!important;gap:8px!important}
+div[class*="st-key-watch_row_"] [data-testid="stHorizontalBlock"] {display:grid!important;grid-template-columns:minmax(0,1fr) 48px!important}
+div[class*="st-key-watch_row_"] [data-testid="stColumn"] {width:100%!important;min-width:0!important}
+.watch-shift {font:650 16px var(--font-display);color:var(--text2)}
+.watch-shift b {color:var(--accent)}
+.watch-shift.down b {color:var(--red)}
+.edge-face {position:relative;width:fit-content}
+.edge-team {position:absolute;right:-4px;bottom:-4px;width:21px;height:21px;object-fit:contain;background:#edf2f7;border-radius:50%}
+.edge-form {display:flex;align-items:center;gap:20px;padding:4px 0;font:13px var(--font-body);color:var(--text2);font-variant-numeric:tabular-nums}
+.edge-form b {color:var(--text);font-weight:700}
+.edge-bars {position:relative;display:flex;width:124px;gap:3px;height:32px;align-items:end}
+.edge-bars i {background:var(--text3);flex:1;min-height:2px;border-radius:2px 2px 0 0}
+.edge-bars .hit {background:var(--accent)}
+.edge-bars .miss {background:var(--red)}
+.edge-bars:after {content:"";position:absolute;inset-inline:0;bottom:var(--target);border-top:1px dashed white;pointer-events:none}
+.st-key-nba_inline_detail {padding:16px!important;border-left:2px solid var(--accent);background:var(--bg2)}
+.st-key-research_board_nba .research-row-score span {overflow-wrap:anywhere}
+.st-key-research_board_nba [class*="st-key-research_select_nba_"] button p:after {content:" +";color:var(--accent)}
+.st-key-research_board_nba [class*="st-key-research_select_nba_"] button[kind="primary"] p:after {content:" −"}
+@media(max-width:768px){
+  .edge-form {gap:6px;justify-content:space-between;font-size:12px}
+  .edge-form b {display:block;font-size:14px}
+  .edge-bars {width:32%;gap:2px}
+  .st-key-nba_inline_detail {padding:8px!important}
+  .st-key-research_board_nba .research-row-line strong {font-size:15px!important;white-space:normal}
+  .st-key-research_board_nba .research-row-avatar {width:32px}
+}
 .research-row-score {text-align:right;}
 .research-row-score strong {display:block;font:600 34px/1 var(--font-display);color:var(--accent);}
 .research-row-score span {display:block;font:10px/1.5 var(--font-mono);color:var(--accent);margin-top:4px;}
@@ -4648,7 +4678,14 @@ def research_board_item(row, sport, score=None, action=None):
     if dimensions["entry_eligibility"] == "AWAITING PAYOUT":
         display_action = "PAYOUT CHECK"
     health_label = ""
+    extras = {}
     if str(sport).upper() == "NBA":
+        team = str(row.get("snapshot", {}).get("player", {}).get("team") or game.get("team") or "").lower()
+        team = {"gsw":"gs","phx":"phx","pho":"phx","sas":"sa","nyk":"ny","nop":"no","utah":"utah","uta":"utah","wsh":"wsh","was":"wsh"}.get(team,team)
+        logs = row.get("logs")
+        points = [int(v) for v in logs["PTS"].head(10).tolist()[::-1]] if logs is not None and "PTS" in logs else []
+        extras = dict(points=points, chance=row.get("probability"), projection=row.get("projection"),
+                      logo=f"https://a.espncdn.com/i/teamlogos/nba/500/{team}.png" if team.isascii() and team.isalpha() and 2<=len(team)<=4 else "")
         availability = row.get("snapshot", {}).get("availability", {})
         health = row.get("health_context", {})
         health_label = "Health: " + str(availability.get("status", "Unknown"))
@@ -4673,7 +4710,7 @@ def research_board_item(row, sport, score=None, action=None):
             "score_label": "Model score" if dimensions["entry_eligibility"] == "AWAITING PAYOUT" else "Entry score",
             "context": game.get("game_name") or f"vs {row.get('opp') or 'TBD'} · {row.get('game_date') or 'Date TBD'}",
             "payout": row.get("line_type") or ("Reduced payout - check return" if is_reduced_payout_line(row) else "Standard payout"),
-            "health_label":health_label,
+            "health_label":health_label, **extras,
             "image": research_player_photo(row, sport)}
 
 
@@ -4684,7 +4721,11 @@ def research_player_photo(row, sport):
     if str(sport).upper() == "MLB":
         player_id = str(row.get("pitcher_id") or row.get("player_id") or "")
         return f"https://img.mlbstatic.com/mlb-photos/image/upload/w_128,q_auto:good/v1/people/{player_id}/headshot/67/current" if player_id.isdigit() else ""
-    image = row.get("snapshot", {}).get("player", {}).get("image", "")
+    player = row.get("snapshot", {}).get("player", {})
+    nba_id = str(player.get("nba_crosswalk") or "")
+    if str(sport).upper() == "NBA" and nba_id.isascii() and nba_id.isdigit():
+        return f"https://cdn.nba.com/headshots/nba/latest/260x190/{nba_id}.png"
+    image = player.get("image", "")
     try:
         parts = urlsplit(str(image or ""))
         host = (parts.hostname or "").lower()
@@ -4694,6 +4735,9 @@ def research_player_photo(row, sport):
 
 
 def select_research_candidate(key, identity):
+    if key == "nba":
+        st.session_state["research_selected_nba"] = None if st.session_state.get("research_selected_nba") == identity else identity
+        return
     st.session_state[f"research_selected_{key}"] = identity
     set_navigation_scroll_target(f"research-detail-{key}")
 
@@ -4717,7 +4761,10 @@ def render_research_board(items, key):
         return None, st.container()
     state_key = f"research_selected_{key}"
     with st.container(key=f"research_board_{key}"):
-        board, inspector = st.columns([1.15, 1], gap="large")
+        if key == "nba":
+            board = st.container()
+        else:
+            board, inspector = st.columns([1.15, 1], gap="large")
         with board:
             st.markdown(f"<div id='research-board-{key}'></div>", unsafe_allow_html=True)
             names = list(dict.fromkeys(item["player"] for item in items))
@@ -4728,7 +4775,7 @@ def render_research_board(items, key):
             visible = [(i, item) for i, item in enumerate(items) if not name or item["player"] == name]
             ids = {item["id"] for _, item in visible}
             if st.session_state.get(state_key) not in ids:
-                st.session_state[state_key] = visible[0][1]["id"]
+                st.session_state[state_key] = None if key == "nba" else visible[0][1]["id"]
             selected = st.session_state[state_key]
             st.markdown("<div class='research-board-labels'><span>Player / matchup</span><span>Exact line</span><span>Score</span></div>", unsafe_allow_html=True)
             for index, item in visible:
@@ -4741,20 +4788,42 @@ def render_research_board(items, key):
                             with photo:
                                 initials = "".join(word[0] for word in item["player"].split()[:2]).upper()
                                 image = f"<img src='{html.escape(item['image'], quote=True)}' alt='' loading='lazy'>" if item["image"] else ""
-                                st.markdown(f"<div class='research-row-avatar'><span>{html.escape(initials)}</span>{image}</div>", unsafe_allow_html=True)
+                                badge = f"<img class='edge-team' src='{html.escape(item['logo'], quote=True)}' alt='' loading='lazy'>" if item.get("logo") else ""
+                                st.markdown(f"<div class='edge-face'><div class='research-row-avatar'><span>{html.escape(initials)}</span>{image}</div>{badge}</div>", unsafe_allow_html=True)
                             with name_col:
                                 st.button(item["player"], key=f"research_select_{key}_{item['id']}_{index}",
                                           type="primary" if item["id"] == selected else "secondary",
                                           use_container_width=True, on_click=select_research_candidate, args=(key, item["id"]))
                                 st.caption(item["context"])
-                                st.caption(f"Model: {item['model_assessment']} · Entry: {item['entry_eligibility'].lower()}")
+                                if key != "nba" or item["action"] == "PAYOUT CHECK":
+                                    st.caption(f"Model: {item['model_assessment']} · Entry: {item['entry_eligibility'].lower()}")
                                 if item.get("health_label"):
                                     st.caption(item["health_label"])
                     with line:
                         st.markdown(f"<div class='research-row-line'><strong>{html.escape(str(item['side']))} {float(item['line']):g}</strong><span>{html.escape(str(item['market']))}</span><span>{html.escape(str(item['payout']))}</span></div>", unsafe_allow_html=True)
                     with score:
                         st.markdown(f"<div class='research-row-score {tone}' title='{html.escape(item['eligibility_note'], quote=True)}'><strong>{int(round(item['score']))}</strong><span>{html.escape(str(item['action']))}</span><span>{html.escape(item['score_label'])}</span></div>", unsafe_allow_html=True)
+                    if key == "nba" and item.get("points"):
+                        values = item["points"]
+                        target = float(item["line"])
+                        direction = 1 if item["side"] == "Over" else -1
+                        scale = max(1, target, *values)
+                        bars, hits = [], 0
+                        for value in values:
+                            margin = (value - target) * direction
+                            hits += int(margin > 0)
+                            color = "hit" if margin > 0 else "miss" if margin < 0 else "push"
+                            bars.append(f"<i class='{color}' title='{value} pts · {color}' style='height:{100*value/scale:.2f}%'></i>")
+                        edge = (item["projection"]-target)*direction
+                        st.markdown(f"<div class='edge-form'><div class='edge-bars' role='img' aria-label='Points oldest to newest: {', '.join(map(str,values))}' style='--target:{100*target/scale:.2f}%'>{''.join(bars)}</div>"
+                                    f"<span><b>{hits}/{len(values)}</b> hits</span><span><b>{item['chance']:.1%}</b> chance</span>"
+                                    f"<span><b>{edge:+.1f}</b> pts edge</span></div>", unsafe_allow_html=True)
+                if key == "nba" and item["id"] == selected:
+                    detail = st.container(key="nba_inline_detail")
+                    chosen = index
             st.caption(f"{len(visible)} of {len(items)} candidates")
+        if key == "nba":
+            return (chosen, detail) if selected is not None else (None, st.container())
         with inspector:
             detail = st.container(key=f"research_inspector_{key}")
             with detail:
@@ -9722,6 +9791,222 @@ def nbap_open_result(result):
     navigate_to_sport("nba", "nba-analyzer-controls")
 
 
+def nbap_watch_snapshot(result):
+    """Persist only the quote and decision, never provider payloads or game logs."""
+    snap = result["snapshot"]
+    game, player = snap["game"], snap["player"]
+    availability = snap.get("availability") or {}
+    kind = result["line_type"].lower()
+    return dict(player=result["player"], label=result["label"], pid=str(player["espn_id"]),
+                game=str(game["game_id"]), matchup=game["game_name"], kickoff=str(game["kickoff"]),
+                side=result["side"], line=float(result["line"]), quote=str(result.get("projection_id") or ""),
+                payout="Reduced" if "reduced" in kind else "Standard" if "standard" in kind else "Manual",
+                verified=bool(result["line_verified"]), score=int(result["score"]), action=result["action"],
+                status=result.get("participation_label") or availability.get("status") or "Unknown",
+                restriction=bool(result.get("health_context", {}).get("restriction")),
+                at=str(result["snapshot_at"]), version=result["version"])
+
+
+def nbap_watch_id(item):
+    import hashlib, json
+    return hashlib.sha256(json.dumps([item[k] for k in ("pid","game","side","payout","line")]).encode()).hexdigest()
+
+
+def nbap_watch_compare(saved, quotes, now):
+    previous = saved.get("latest") or saved["original"]
+    if pd.Timestamp(previous["kickoff"]) <= now:
+        return "Started", None
+    matches = [q for q in quotes if q["verified"] and all(q[k] == previous[k] for k in ("game","pid","side"))
+               and (previous["payout"] == "Manual" or q["payout"] == previous["payout"])]
+    exact = [q for q in matches if q["line"] == previous["line"]]
+    same_id = [q for q in matches if previous["quote"] and q["quote"] == previous["quote"]]
+    # Never infer movement between two different alternate lines.
+    candidates = exact or same_id or (matches if previous["payout"] == "Standard" else [])
+    if len(candidates) != 1:
+        return ("Multiple lines · review in Edge" if matches and candidates else "No verified match"), None
+    current = candidates[0]
+    if pd.Timestamp(current["at"]) < pd.Timestamp(previous["at"]):
+        return "Older snapshot ignored", None
+    return "Matched", current
+
+
+def nbap_watch_sync(mode, code):
+    import hashlib, secrets
+    state = st.session_state
+    if mode == "create":
+        code = secrets.token_urlsafe(32)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", code):
+        return "Enter the private restore code from Picks."
+    owner = hashlib.sha256(code.encode()).hexdigest()
+    try:
+        sb = get_supabase_client()
+        if not sb:
+            return "Supabase unavailable. Changes are local to this session."
+        url = sb.url + "/rest/v1/nba_watchlists"
+        headers = sb.hdrs
+        params = {"owner_hash":"eq."+owner}
+        if mode == "restore":
+            response = requests.get(url, headers=headers, params=params, timeout=5)
+        else:
+            payload = dict(items=state.get("nba_watch", {}), updated_at=pd.Timestamp.now(tz="UTC").isoformat())
+            if mode == "create":
+                response = requests.post(url, headers=headers, json=dict(payload, owner_hash=owner), timeout=5)
+            else:
+                revision = state["nba_watch_revision"]
+                params["revision"] = f"eq.{revision}"
+                response = requests.patch(url, headers=headers, params=params,
+                                          json=dict(payload, revision=revision+1), timeout=5)
+        response.raise_for_status()
+        rows = response.json()
+        if not rows:
+            return "No matching list or newer changes elsewhere. Restore the latest copy before syncing."
+        state.nba_watch_revision = rows[0]["revision"]
+        state.nba_watch_code = code
+        if mode == "restore":
+            state.nba_watch = rows[0]["items"]
+    except Exception:
+        return "Sync unavailable. Check the watchlist table and server credentials. Local changes are retained."
+
+
+def nbap_watch_commit():
+    code = st.session_state.get("nba_watch_code")
+    if code:
+        st.session_state.nba_watch_error = nbap_watch_sync("save", code)
+        if st.session_state.nba_watch_error:
+            st.toast("Watchlist saved locally only. Check sync in Picks.")
+
+
+def nbap_watch_toggle(item):
+    watch = st.session_state.setdefault("nba_watch", {})
+    identity = nbap_watch_id(item)
+    if identity in watch:
+        del watch[identity]
+    elif pd.Timestamp(item["kickoff"]) > pd.Timestamp.now(tz="UTC"):
+        watch[identity] = {"original":item}
+    else:
+        return
+    nbap_watch_commit()
+
+
+def nbap_watch_update(scan, dedicated=False):
+    now = pd.Timestamp.now(tz="UTC")
+    quotes = [nbap_watch_snapshot(r) for r in scan["results"]]
+    changed = False
+    for saved in st.session_state.get("nba_watch", {}).values():
+        status, current = nbap_watch_compare(saved, quotes, now)
+        if not dedicated and not current:
+            continue  # A filtered Edge scan may intentionally omit the saved line.
+        saved.update(status=status, checked=scan["generated"])
+        if current:
+            saved["latest"] = current
+        changed = True
+    if changed:
+        nbap_watch_commit()
+
+
+def nbap_watch_refresh():
+    now = pd.Timestamp.now(tz="UTC")
+    targets = {(s["original"]["pid"],s["original"]["game"]) for s in st.session_state.nba_watch.values()
+               if pd.Timestamp(s["original"]["kickoff"]) > now}
+    directory = nbap_active_directory(_cache_date())
+    props = []
+    for prop in fetch_all_pp_props("NBA"):
+        try:
+            player, game = nbap_match_quote(prop, directory)
+        except ValueError:
+            continue
+        if (str(player["espn_id"]),str(game["game_id"])) in targets:
+            props.append(prop)
+    nbap_watch_update(nbap_scan(props, directory, "Both sides", True), dedicated=True)
+
+
+def nbap_render_watchlist():
+    import html
+    state = st.session_state
+    watch = state.get("nba_watch", {})
+    now = pd.Timestamp.now(tz="UTC")
+    st.subheader(f"NBA watchlist · {len(watch)}")
+    if watch:
+        active = any(pd.Timestamp(s["original"]["kickoff"]) > now for s in watch.values())
+        if st.button("Refresh watchlist", icon=":material/refresh:", disabled=not active):
+            try:
+                with st.spinner("Checking watched lines and availability..."):
+                    nbap_watch_refresh()
+            except Exception:
+                st.warning("Refresh failed. Previous snapshots retained.")
+        st.caption("Saved vs latest verified scan · Refresh or run Edge to update. Quotes may be cached for five minutes.")
+    if not state.get("nba_watch_code"):
+        st.caption("Session only · Enable private sync to keep your list after closing the app.")
+    if state.get("nba_watch_error"):
+        st.warning(state.nba_watch_error)
+    with st.expander("Private sync" if state.get("nba_watch_code") else "Save or restore across sessions"):
+        code = state.get("nba_watch_code")
+        if code:
+            st.caption("Anyone with this code can view and edit this list. Keep it private.")
+            if st.checkbox("Reveal restore code"):
+                st.code(code, language=None)
+            if st.button("Retry sync"):
+                nbap_watch_commit()
+                st.rerun()
+        elif st.button("Enable Supabase sync"):
+            error = nbap_watch_sync("create", "")
+            if error:
+                st.warning(error)
+            else:
+                st.rerun()
+        restore = st.text_input("Private restore code", type="password", key="nba_watch_restore")
+        if st.button("Restore and replace this session’s list", disabled=not restore):
+            error = nbap_watch_sync("restore", restore.strip())
+            if error:
+                st.warning(error)
+            else:
+                state.pop("nba_watch_error", None)
+                st.rerun()
+    if not watch:
+        st.caption("Watch a points line from NBA Edge or the player analyzer.")
+        return
+    def priority(pair):
+        s = pair[1]
+        q = s.get("latest") or s["original"]
+        return (pd.Timestamp(q["kickoff"]) <= now, s.get("status") != "Matched",
+                q["action"] != "PLAY", -q["score"])
+    for identity, saved in sorted(watch.items(), key=priority):
+        old = saved["original"]
+        q = saved.get("latest") or old
+        started = pd.Timestamp(q["kickoff"]) <= now
+        status = "Started" if started else saved.get("status", "Saved")
+        changes = []
+        if q["line"] != old["line"]:
+            changes.append(f"Line {old['line']:g} → {q['line']:g}")
+        if q["status"] != old["status"]:
+            changes.append(old["status"] + " → " + q["status"])
+        if q["restriction"] != old["restriction"]:
+            changes.append("Minutes restriction reported" if q["restriction"] else "Restriction no longer reported")
+        if q["version"] != old["version"]:
+            changes.append("Model version changed")
+        if q["payout"] != old["payout"]:
+            changes.append("Market matched: " + q["payout"])
+        with st.container(key="watch_row_"+identity):
+            st.markdown(f"<div class='watch-title'><strong>{html.escape(q['player'])}</strong>"
+                        f"<span>{html.escape(q['side'])} {q['line']:g} PTS · {q['payout']}</span></div>", unsafe_allow_html=True)
+            st.caption(f"{q['matchup']} · {hub_timestamp(q['kickoff'])} · {status}")
+            if status == "Matched":
+                delta = q["score"]-old["score"]
+                direction = "down" if delta < 0 or q["action"] == "PASS" else "up"
+                st.markdown(f"<div class='watch-shift {direction}'>{old['score']} {html.escape(old['action'])} → "
+                            f"<b>{q['score']} {html.escape(q['action'])} ({delta:+d})</b></div>", unsafe_allow_html=True)
+            else:
+                st.write(f"Snapshot: {q['score']} {q['action']}")
+            if old["status"] == q["status"]:
+                changes.append(q["status"])
+            st.caption(" · ".join(changes) + " · As of " + hub_timestamp(q["at"]))
+            review, remove = st.columns([3,1])
+            review.button("Analyze", key="watch_review_"+identity, disabled=started, on_click=open_edge_analyzer,
+                          args=("nba",q["label"],q["line"],q["side"],"Points",q["payout"]+" payout" if q["payout"]!="Manual" else "Manual line",q["game"]))
+            remove.button("", icon=":material/delete:", help="Remove from watchlist", key="watch_delete_"+identity,
+                          on_click=nbap_watch_toggle, args=(old,))
+
+
 def nbap_render_result(result, key):
     import html
     import json
@@ -9760,6 +10045,10 @@ def nbap_render_result(result, key):
     st.caption("NBA model calibration pending · Entry Score is a decision index, not a win probability.")
     if result.get("absence_note"):
         st.caption(result["absence_note"])
+    item = nbap_watch_snapshot(result)
+    watching = nbap_watch_id(item) in st.session_state.get("nba_watch", {})
+    st.button("Watching · Remove" if watching else "Watch in Picks", icon=":material/visibility:", key=f"{key}_watch",
+              on_click=nbap_watch_toggle, args=(item,), use_container_width=True)
     left, right = st.columns(2)
     left.button("Save candidate & track" if brief["entry_eligibility"] != "ELIGIBLE" else "Add & Track", icon=":material/bookmark_add:", key=f"{key}_save", on_click=nbap_save_pick, args=(result,), use_container_width=True,
                 disabled=any("Availability:" in g or "workload unverified" in g for g in result["gates"]))
@@ -10042,7 +10331,13 @@ def nbap_sort_candidates(results, order="Score: high to low"):
         rank = numeric(row, "score")
         if row.get("action") == "WATCH":
             rank = max(rank, numeric(row, "base_score"))
-        return (eligibility, -numeric(row, "score"), -rank, -numeric(row, "probability"), -numeric(row, "confidence"),
+        metric = 0
+        if order == "Model chance":
+            metric = numeric(row, "probability")
+        elif order == "Projected edge":
+            projection, line = numeric(row, "projection"), numeric(row, "line")
+            metric = (projection-line)*(1 if row.get("side") == "Over" else -1) if math.isfinite(projection) and math.isfinite(line) else float("-inf")
+        return (eligibility, -metric, -numeric(row, "score"), -rank, -numeric(row, "probability"), -numeric(row, "confidence"),
                 str(row.get("player", "")).casefold(), str(row.get("projection_id", "")),
                 str(row.get("side", "")), numeric(row, "line"))
 
@@ -10104,6 +10399,8 @@ def render_nbap_scanner():
                                **scan.get("timings", {})}
             scan["filters"] = filters
             st.session_state.nbap_scan = scan
+            if st.session_state.get("nba_watch"):
+                nbap_watch_update(scan)
             capture_started = started
         except Exception as err:
             st.session_state.nbap_scan_error = {"message": str(err), "stage": stage, "date": date_key,
@@ -10133,13 +10430,20 @@ def render_nbap_scanner():
     show_status(f"Last scan: {scan_stamp}" if scan_stamp else "Scan complete", "complete")
     if scan["filters"] != filters:
         st.info("Filters changed. Run a fresh scan to apply them.")
-    sort_col, audit_col = st.columns([2, 1])
-    order = sort_col.selectbox("Sort results", ["Score: high to low", "Entry-ready first"], key="nbap_scan_sort")
-    show_pass = audit_col.checkbox("Show passes for audit", key="nbap_show_pass")
+    sort_col, action_col, payout_col = st.columns([1.3, 1, 1])
+    order = sort_col.selectbox("Sort results", ["Score: high to low", "Entry-ready first", "Model chance", "Projected edge"], key="nbap_scan_sort")
+    tier = action_col.selectbox("Decision", ["All", "PLAY", "WATCH", "PAYOUT CHECK"], key="nbap_filter_tier")
+    payout = payout_col.selectbox("Payout", ["All", "Standard", "Reduced"], key="nbap_filter_payout")
+    show_pass = st.checkbox("Show passes for audit", key="nbap_show_pass")
     ranked = nbap_sort_candidates(scan["results"], order)
-    visible = [r for r in ranked if pd.Timestamp(r["snapshot"]["game"]["kickoff"]) > pd.Timestamp.now(tz="UTC") and (show_pass or r["action"] != "PASS")]
+    now = pd.Timestamp.now(tz="UTC")
+    active = [r for r in ranked if pd.Timestamp(r["snapshot"]["game"]["kickoff"]) > now and (show_pass or r["action"] != "PASS")]
+    visible = [r for r in active if (tier == "All" or r["action"] == tier)
+               and (payout == "All" or payout.lower() in str(r.get("line_type","")).lower())]
     st.caption(f"{scan['captured']} quotes · {scan['matched']} verified quote matches · {len(scan['results'])} side evaluations · {len(visible)} displayed")
-    if not visible:
+    if active and not visible:
+        st.info("No matches for these filters. Choose All for decision and payout to see the full board.")
+    elif not visible:
         st.info("No current candidates passed the evidence and event checks. Open the debugger for every exclusion, including preseason and unsupported markets.")
     board_items = [research_board_item(r, "NBA") for r in visible]
     _selected, _inspector = render_research_board(board_items, "nba")
@@ -10163,14 +10467,27 @@ def render_nbap_scanner():
             game = result["snapshot"]["game"]
             st.markdown(scanner_candidate_heading(result["player"], "Points", result["side"], result["line"], result["score"], result["action"],
                                                  f"{game['game_name']} · {hub_timestamp(game['kickoff'])}", result["line_type"], image=research_player_photo(result, "NBA")), unsafe_allow_html=True)
-            with st.expander(f"Analysis and actions · {result['player']}", expanded=True):
+            if result["action"] == "WATCH":
+                checks = list(result.get("entry_blockers", []))
+                if result["probability"] < .70:
+                    checks.append("Model chance below 70%")
+                if result["confidence"] < 75:
+                    checks.append("Evidence below 75/100")
+                if result.get("base_score", result["score"]) < 80:
+                    checks.append("Uncapped score below 80")
+                if not result.get("line_verified"):
+                    checks.append("Verify exact line")
+                if "reduced" in result.get("line_type","").lower():
+                    checks.append("Verify reduced payout")
+                st.caption("Why WATCH · " + " · ".join(checks or result.get("gates") or ["Review current role and availability"]))
+            with st.container():
                 st.button("Open analyzer", icon=":material/arrow_forward:", key=f"nbap_open_{index}", on_click=nbap_open_result, args=(result,), use_container_width=True)
                 nbap_render_result(result, f"nbap_scan_{index}")
     with st.expander("Scanner coverage and debugger - copy report"):
         import json
         full_traces = st.checkbox("Include full player traces", key="nbap_scan_full_traces")
         details = [nbap_debug(r) for r in scan["results"]] if full_traces else ["Full player traces not included."]
-        report = "\n".join(["PROPIQ NBA SCANNER DEBUGGER", scan["version"], scan["generated"], f"Filters: {scan['filters']}", f"Display order: {order}",
+        report = "\n".join(["PROPIQ NBA SCANNER DEBUGGER", scan["version"], scan["generated"], f"Filters: {scan['filters']}", f"Display order: {order}", f"Decision: {tier} | Payout: {payout} | Include passes: {show_pass}",
                             f"Quotes: {scan['captured']} | Matches: {scan['matched']} | Side evaluations: {len(scan['results'])} | Displayed: {len(visible)}",
                             "", "SCAN TIMING (seconds; after page startup, includes cache hits)",
                             *[f"{name}: {seconds:.2f}" for name, seconds in scan.get("timings", {}).items()],
@@ -10590,6 +10907,14 @@ def render_sports_hub():
                    ("Watch", sum(r["action"] == "WATCH" for r in rows)), ("Saved", saved)]
         counts = "".join(f"<div><b>{n}</b>{label}</div>" for label,n in metrics)
         st.markdown(f"<div class='desk-stats'><span>Last NBA scan<br>{esc(hub_timestamp(scan['generated']))}</span>{counts}</div>", unsafe_allow_html=True)
+    watch = st.session_state.get("nba_watch", {})
+    if watch:
+        now = pd.Timestamp.now(tz="UTC")
+        upcoming = [s for s in watch.values() if pd.Timestamp(s["original"]["kickoff"]) > now]
+        promoted = sum(s["original"]["action"] == "WATCH" and s.get("status") == "Matched"
+                       and s["latest"]["action"] == "PLAY" for s in upcoming)
+        st.button(f"NBA watchlist · {len(upcoming)} upcoming · {promoted} WATCH to PLAY at last check",
+                  icon=":material/visibility:", key="home_watch", on_click=navigate_to_view, args=("picks",), use_container_width=True)
     with st.container(key="home_football_shortcuts"):
         a, edge, b = st.columns(3)
         a.button("NFL analysis", icon=":material/sports_football:", key="hub_nfl_analyze", use_container_width=True, on_click=hub_open_workspace, args=("nfl", "analyze"))
@@ -10706,7 +11031,7 @@ if st.session_state.get("cfb_active_model") != CFB_MODEL_VERSION:
     for _cfb_result_key in ("cfb_scan", "cfb_result", "cfb_handoff"):
         st.session_state.pop(_cfb_result_key, None)
     st.session_state.cfb_active_model = CFB_MODEL_VERSION
-for _nbap_key in ("nbap_player", "nbap_line", "nbap_side", "nbap_game", "nbap_market", "nbap_scan_side", "nbap_scan_reduced", "nbap_show_pass", "nbap_scan_sort"):
+for _nbap_key in ("nbap_player", "nbap_line", "nbap_side", "nbap_game", "nbap_market", "nbap_scan_side", "nbap_scan_reduced", "nbap_show_pass", "nbap_scan_sort", "nbap_filter_tier", "nbap_filter_payout"):
     if _nbap_key in st.session_state:
         st.session_state[_nbap_key] = st.session_state[_nbap_key]
 if st.session_state.get("nbap_active_model") != NBA_POINTS_MODEL_VERSION:
@@ -19923,6 +20248,494 @@ if _all_scores:
             unsafe_allow_html=True
         )
 
+@st.cache_data(ttl=300, show_spinner=False)
+def fetch_all_pp_props(sport_filter: str = "Both") -> list:
+    """
+    Fetch PrizePicks props. Tries partner API first, backs off quickly on
+    rate limits, and falls back to cached slates.
+    """
+    import requests as _req
+    import time as _time
+    props = []
+    fetch_notes = []
+
+    def _league_projection_count(sport_name: str) -> Optional[int]:
+        """Read PrizePicks' own current projection count for a league."""
+        try:
+            r = _req.get(
+                "https://partner-api.prizepicks.com/leagues",
+                headers={
+                    "Accept": "application/json, text/plain, */*",
+                    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                                  "AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36",
+                    "Referer": "https://prizepicks.com/",
+                    "Origin": "https://prizepicks.com",
+                },
+                timeout=10,
+            )
+            if not r.ok:
+                return None
+            target = str(sport_name or "").upper()
+            for league in r.json().get("data", []):
+                attrs = league.get("attributes", {}) or {}
+                league_name = str(attrs.get("name") or attrs.get("display_name") or "").upper()
+                if league_name == target:
+                    count = attrs.get("projections_count")
+                    return int(count) if count is not None else None
+        except Exception as e:
+            record_debug_error("prizepicks.league_status", e)
+        return None
+
+    # PrizePicks rate-limits server IPs unpredictably. Use a reasonably fresh
+    # last-good slate first so repeated scans do not hammer their API.
+    def _cache_slate_looks_valid(cached: list) -> bool:
+        """Reject old polluted slates caused by mixed PrizePicks responses."""
+        if not isinstance(cached, list) or not cached:
+            return False
+        try:
+            if sport_filter in ("NFL", "CFB"):
+                return len(cached) <= 1500 and all(
+                    p.get("sport") == sport_filter
+                    and nfl_market(p.get("stat")) is not None
+                    and int(p.get("line_selection_version", 0) or 0) >= PP_CACHE_MIN_LINE_SELECTION_VERSION
+                    for p in cached
+                )
+            if sport_filter == "MLB":
+                mlb_rows = [p for p in cached if p.get("sport") == "MLB"]
+                if mlb_rows and any(
+                    int(p.get("line_selection_version", 0) or 0)
+                    < PP_CACHE_MIN_LINE_SELECTION_VERSION
+                    for p in mlb_rows
+                ):
+                    return False
+                k_rows = [p for p in mlb_rows if is_mlb_strikeout_prop(p.get("stat", ""))]
+                hfs_rows = [p for p in mlb_rows if is_mlb_hitter_fantasy_prop(p.get("stat", ""))]
+                k_pitchers = {normalize_name(p.get("player", "")) for p in k_rows if p.get("player")}
+                # Validate the number of actual MLB athletes instead of raw
+                # projection rows; standard/goblin/demon variants can make a
+                # legitimate slate much larger than old fixed row caps allowed.
+                return bool(k_rows or hfs_rows) and len(mlb_rows) <= 2500 and len(k_pitchers) <= 100
+            if sport_filter == "WNBA":
+                rows = [p for p in cached if p.get("sport") == "WNBA"]
+                if rows and any(
+                    int(p.get("line_selection_version", 0) or 0)
+                    < PP_CACHE_MIN_LINE_SELECTION_VERSION
+                    for p in rows
+                ):
+                    return False
+                supported_rows = [p for p in rows if is_wnba_supported_prop(p.get("stat", ""))]
+                return len(rows) <= 1500 and len(supported_rows) <= 900
+            return len(cached) <= 1500
+        except Exception:
+            return False
+
+    force_live_key = f"pp_force_live_{sport_filter.lower()}"
+    force_live = bool(st.session_state.pop(force_live_key, False))
+    if not force_live:
+        cached_props = get_cached_pp_props_from_supabase(
+            sport_filter, max_age_minutes=PP_FRESH_SLATE_MINUTES
+        )
+        if cached_props and _cache_slate_looks_valid(cached_props):
+            return cached_props
+        cached_props = get_cached_pp_props_from_local(
+            sport_filter, max_age_minutes=PP_FRESH_SLATE_MINUTES
+        )
+        if cached_props and _cache_slate_looks_valid(cached_props):
+            return cached_props
+
+    def _stale_cache() -> Optional[list]:
+        if force_live:
+            return None
+        stale = get_cached_pp_props_from_supabase(sport_filter, max_age_minutes=1440)
+        if stale and _cache_slate_looks_valid(stale):
+            return stale
+        stale = get_cached_pp_props_from_local(sport_filter, max_age_minutes=1440)
+        if stale and _cache_slate_looks_valid(stale):
+            return stale
+        # A slate can be posted several days before play. Permit an older cache
+        # only when its own event timestamps prove that games are still upcoming.
+        stale = get_cached_pp_props_from_supabase(sport_filter, max_age_minutes=4320)
+        if stale and pp_cache_has_upcoming_event(stale) and _cache_slate_looks_valid(stale):
+            return stale
+        stale = get_cached_pp_props_from_local(sport_filter, max_age_minutes=4320)
+        if stale and pp_cache_has_upcoming_event(stale) and _cache_slate_looks_valid(stale):
+            return stale
+        return None
+
+    cooldown_key = f"pp_rate_limit_until_{sport_filter.lower()}"
+    cooldown_until = float(st.session_state.get(cooldown_key, 0) or 0)
+    now = _time.time()
+    if cooldown_until > now:
+        cached_props = _stale_cache()
+        wait_min = max(1, int((cooldown_until - now) / 60) + 1)
+        if cached_props:
+            st.session_state["edge_fetch_debug"] = (
+                st.session_state.get("edge_fetch_debug", [])
+                + [f"PrizePicks cooldown active ({wait_min} min left); using cached slate."]
+            )
+            return cached_props
+        raise RuntimeError(
+            f"PrizePicks is rate-limiting this Railway instance. Wait about {wait_min} minutes, "
+            "then clear cache and retry."
+        )
+
+    _all_leagues = [("7", "NBA"), ("2", "MLB"), ("3", "WNBA")]
+    if sport_filter == "NBA":  _all_leagues = [("7", "NBA")]
+    elif sport_filter == "MLB": _all_leagues = [("2", "MLB")]
+    elif sport_filter == "WNBA": _all_leagues = [("3", "WNBA")]
+    elif sport_filter in ("NFL", "CFB"):
+        # Discover the exact full-game league instead of treating an ID guess as verification.
+        league_response = _req.get("https://partner-api.prizepicks.com/leagues", timeout=10)
+        league_response.raise_for_status()
+        nfl_leagues = [row for row in league_response.json().get("data", [])
+                       if str(row.get("attributes", {}).get("name", "")).upper() in (CFB_LEAGUE_NAMES if sport_filter == "CFB" else {"NFL"})]
+        if len(nfl_leagues) != 1:
+            raise RuntimeError(f"Could not verify the PrizePicks full-game {sport_filter} league.")
+        _all_leagues = [(str(nfl_leagues[0]["id"]), sport_filter)]
+
+    def _parse(data: dict, sport: str, expected_league_id: str) -> Tuple[list, dict]:
+        """Parse only verified, supported PrizePicks player markets."""
+        expected_league_id = str(expected_league_id)
+        expected_sport = str(sport or "").upper()
+        included = data.get("included", []) or []
+        projections = data.get("data", []) or []
+
+        # PrizePicks can ignore league_id and return a large response. Validate
+        # the payload using its relationship metadata instead of raw row count.
+        payload_league_ids = set()
+        payload_league_names = set()
+        for item in included:
+            attrs = item.get("attributes", {}) or {}
+            if item.get("type") == "league":
+                payload_league_ids.add(str(item.get("id", "") or ""))
+                league_name = attrs.get("name") or attrs.get("display_name")
+                if league_name:
+                    payload_league_names.add("CFB" if str(league_name).upper() in CFB_LEAGUE_NAMES else str(league_name).upper())
+            rel = item.get("relationships", {}) or {}
+            rel_league_id = str(
+                ((rel.get("league", {}) or {}).get("data", {}) or {}).get("id", "")
+                or attrs.get("league_id", "")
+            )
+            if rel_league_id:
+                payload_league_ids.add(rel_league_id)
+            if attrs.get("league"):
+                payload_league_names.add("CFB" if str(attrs.get("league")).upper() in CFB_LEAGUE_NAMES else str(attrs.get("league")).upper())
+        for proj in projections:
+            attrs = proj.get("attributes", {}) or {}
+            rel = proj.get("relationships", {}) or {}
+            rel_league_id = str(
+                ((rel.get("league", {}) or {}).get("data", {}) or {}).get("id", "")
+                or attrs.get("league_id", "")
+            )
+            if rel_league_id:
+                payload_league_ids.add(rel_league_id)
+
+        payload_verified = (
+            expected_league_id in payload_league_ids
+            or expected_sport in payload_league_names
+        )
+        payload_exclusive = (
+            payload_verified
+            and not {league_id for league_id in payload_league_ids if league_id != expected_league_id}
+            and not {name for name in payload_league_names if name != expected_sport}
+        )
+
+        pmap = {}
+        for item in included:
+            if item.get("type") not in ("new_player", "player"):
+                continue
+            a = item.get("attributes", {}) or {}
+            rel = item.get("relationships", {}) or {}
+            player_league_id = str(
+                ((rel.get("league", {}) or {}).get("data", {}) or {}).get("id", "")
+                or a.get("league_id", "")
+            )
+            pmap[str(item.get("id", ""))] = {
+                "name": a.get("display_name") or a.get("name", ""),
+                "team": a.get("team_abbreviation") or a.get("team", ""),
+                "pos": a.get("position", ""),
+                "league_id": player_league_id,
+                "league_name": "CFB" if str(a.get("league", "") or "").upper() in CFB_LEAGUE_NAMES else str(a.get("league", "") or "").upper(),
+            }
+
+        def _canonical_market(stat_name: str) -> Optional[str]:
+            if expected_sport in ("NFL", "CFB"):
+                return nfl_market(stat_name)
+            if expected_sport == "NBA":
+                return nbap_market(stat_name)
+            if expected_sport == "MLB":
+                market = normalize_mlb_pitcher_prop_stat(stat_name)
+                return market if market in ("Strikeouts", "Hitter Fantasy Score") else None
+            if expected_sport == "WNBA":
+                market = normalize_wnba_prop_stat(stat_name)
+                return market if is_wnba_supported_prop(market) else None
+            return str(stat_name or "") or None
+
+        buckets = {}
+        skipped_league = 0
+        skipped_unsupported = 0
+        skipped_alternate = 0
+        for proj in projections:
+            a = proj.get("attributes", {}) or {}
+            stat = a.get("stat_type", "")
+            displayed_line = get_pp_displayed_line(a)
+            line = displayed_line.get("line")
+            odds_type = str(a.get("odds_type", "standard") or "standard").lower()
+            if line is None or not stat:
+                continue
+
+            market = _canonical_market(stat)
+            if not market:
+                skipped_unsupported += 1
+                continue
+            # Demon lines are deliberately harder alternate markets. The Edge
+            # Scanner exposes standard and optional goblin lines only.
+            if odds_type not in ("standard", "goblin"):
+                skipped_alternate += 1
+                continue
+
+            rel = proj.get("relationships", {}) or {}
+            proj_league_id = str(
+                ((rel.get("league", {}) or {}).get("data", {}) or {}).get("id", "")
+                or a.get("league_id", "")
+            )
+            player_rel = rel.get("new_player", {}) or rel.get("player", {}) or {}
+            pid = str((player_rel.get("data", {}) or {}).get("id", ""))
+            pi = pmap.get(pid, {})
+            player_league_id = str(pi.get("league_id", "") or "")
+            player_league_name = str(pi.get("league_name", "") or "").upper()
+
+            explicit_ids = {value for value in (proj_league_id, player_league_id) if value}
+            explicit_names = {player_league_name} if player_league_name else set()
+            if (
+                any(value != expected_league_id for value in explicit_ids)
+                or any(value != expected_sport for value in explicit_names)
+                or (not explicit_ids and not explicit_names and not payload_exclusive)
+            ):
+                skipped_league += 1
+                continue
+
+            name = pi.get("name", "")
+            if not name:
+                continue
+            if expected_sport in ("NFL", "CFB") and str(pi.get("pos", "")).upper() != "QB":
+                skipped_unsupported += 1
+                continue
+            if (
+                expected_sport == "MLB"
+                and market == "Strikeouts"
+                and str(pi.get("pos", "") or "").upper() not in ("P", "SP", "RP", "LHP", "RHP")
+            ):
+                skipped_unsupported += 1
+                continue
+            try:
+                line_value = float(line)
+            except (TypeError, ValueError):
+                continue
+            entry = {
+                "sport": sport,
+                "player": name,
+                "team": pi.get("team", ""),
+                "stat": market,
+                "pos": pi.get("pos", ""),
+                "line": line_value,
+                "base_line": displayed_line.get("base_line"),
+                "is_promo": bool(displayed_line.get("is_promo")),
+                "line_source": displayed_line.get("line_source", "line_score"),
+                "projection_id": str(proj.get("id", "") or ""),
+                "game_id": str(a.get("game_id", "") or ""),
+                "start_time": a.get("start_time") or a.get("end_time") or "",
+                "board_time": a.get("board_time") or "",
+                "updated_at": a.get("updated_at") or "",
+                "status": a.get("status") or "pre_game",
+                "is_goblin": odds_type == "goblin",
+                "is_demon": False,
+                "odds_type": odds_type,
+                "adjusted_odds": bool(a.get("adjusted_odds", False)),
+                "projection_type": a.get("projection_type") or "",
+                "group_key": a.get("group_key") or "",
+                "line_selection_version": PP_LINE_SELECTION_VERSION,
+            }
+            # `adjusted_odds` is now also true on ordinary two-way standard
+            # rows. PrizePicks' explicit odds type, promo flag, and line source
+            # determine payout class; the legacy boolean alone does not.
+            entry["is_reduced"] = is_reduced_payout_line(entry)
+            variant_key = "reduced" if entry["is_reduced"] else "standard"
+            event_key = pp_event_key(entry) or "upcoming"
+            key = (expected_sport, normalize_name(name), market, event_key)
+            buckets.setdefault(key, {"standard": [], "reduced": []})[variant_key].append(entry)
+
+        result = []
+        for variants in buckets.values():
+            standard = None
+            if variants["standard"]:
+                standard = max(variants["standard"], key=pp_projection_recency_key)
+                result.append(standard)
+            if variants["reduced"]:
+                # Promo, adjusted-payout, and Goblin rows share the same value
+                # class: lower Over line, reduced return. Preserve the lowest
+                # selectable row without allowing it to replace the standard.
+                reduced = select_lowest_pp_goblin_row(variants["reduced"], standard)
+                if reduced:
+                    result.append(reduced)
+
+        meta = {
+            "verified": payload_verified,
+            "exclusive": payload_exclusive,
+            "league_ids": sorted(payload_league_ids),
+            "skipped_league": skipped_league,
+            "skipped_unsupported": skipped_unsupported,
+            "skipped_alternate": skipped_alternate,
+            "markets": len(buckets),
+        }
+        return stamp_pp_slate_metadata(result, "live", 0.0), meta
+
+    _endpoints = [
+        ("https://partner-api.prizepicks.com/projections", "partner-api.prizepicks.com"),
+        ("https://api.prizepicks.com/projections", "api.prizepicks.com"),
+    ]
+    # One request per endpoint. Repeated page-size retries from the same Railway
+    # IP intensify Cloudflare throttling and do not create a missing slate.
+    _page_sizes = ["250"]
+    _base_headers = {
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "en-US,en;q=0.9",
+        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+                      "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Referer": "https://prizepicks.com/",
+        "Origin": "https://prizepicks.com",
+    }
+
+    for _league_id, _sport in _all_leagues:
+        _fetched = False
+        _blocked = False
+        _confirmed_empty = False
+        for _endpoint, _url_label in _endpoints:
+            if _fetched or _blocked or _confirmed_empty:
+                break
+            for _per_page in _page_sizes:
+                if _fetched or _blocked:
+                    break
+                _params = {
+                    "league_id": _league_id,
+                    "per_page": _per_page,
+                    "single_stat": "true",
+                    "is_live": "false",
+                }
+                _state_code = get_config_value("PRIZEPICKS_STATE_CODE")
+                if _state_code:
+                    _params["state_code"] = _state_code.upper()
+                try:
+                    r = _req.get(_endpoint, params=_params, headers=_base_headers, timeout=15)
+                    if r.status_code == 429:
+                        retry_raw = str(r.headers.get("Retry-After", "") or "").strip()
+                        try:
+                            cooldown_seconds = max(600, min(int(float(retry_raw)), 3600))
+                        except Exception:
+                            cooldown_seconds = 10 * 60
+                        fetch_notes.append(
+                            f"{_sport} {_url_label} {_per_page}: 429 rate-limited"
+                            + (f" · retry after {cooldown_seconds // 60} min" if cooldown_seconds else "")
+                        )
+                        st.session_state[cooldown_key] = _time.time() + cooldown_seconds
+                        # A 429 is normally IP-wide. Hitting the alternate host
+                        # immediately only deepens the block and cannot improve
+                        # the current scan, so move directly to the cache path.
+                        _blocked = True
+                        break
+                    if r.status_code == 403:
+                        fetch_notes.append(f"{_sport} {_url_label} {_per_page}: HTTP 403 blocked")
+                        if _url_label == "api.prizepicks.com":
+                            _blocked = True
+                        break
+                    if not r.ok:
+                        fetch_notes.append(f"{_sport} {_url_label} {_per_page}: HTTP {r.status_code}")
+                        continue
+                    data = r.json()
+                    row_count = len(data.get("data", []) or [])
+                    if row_count:
+                        parsed, parse_meta = _parse(data, _sport, _league_id)
+                        if not parse_meta.get("verified"):
+                            fetch_notes.append(
+                                f"{_sport} {_url_label} {_per_page}: league metadata could not be verified"
+                            )
+                            continue
+                        props.extend(parsed)
+                        fetch_notes.append(
+                            f"{_sport} {_url_label} {_per_page}: {row_count} rows, "
+                            f"{len(parsed)} supported props · league {_league_id} verified"
+                        )
+                        _fetched = True
+                        break
+                    fetch_notes.append(f"{_sport} {_url_label} {_per_page}: empty data")
+                    # A 200/empty response can be legitimate between slates.
+                    # Confirm against PrizePicks' league catalog before trying
+                    # more endpoints and turning an empty slate into a 429 storm.
+                    if _url_label == "partner-api.prizepicks.com":
+                        projection_count = _league_projection_count(_sport)
+                        if projection_count == 0:
+                            _confirmed_empty = True
+                            fetch_notes.append(
+                                f"{_sport} PrizePicks league catalog: 0 projections currently posted"
+                            )
+                            break
+                except Exception as e:
+                    fetch_notes.append(f"{_sport} {_url_label} {_per_page}: {type(e).__name__}")
+                    record_debug_error("prizepicks.fetch", e)
+
+    if not props:
+        if any("0 projections currently posted" in note for note in fetch_notes):
+            detail = " | ".join(fetch_notes[-4:])
+            set_runtime_metric("prizepicks", "info", detail)
+            st.session_state["edge_fetch_debug"] = fetch_notes[-8:]
+            raise RuntimeError(
+                f"PrizePicks currently lists 0 {sport_filter} projections. "
+                "The next slate has not been posted yet; try again after PrizePicks publishes new lines."
+            )
+        cached_props = _stale_cache()
+        if cached_props:
+            st.session_state["edge_fetch_debug"] = (
+                st.session_state.get("edge_fetch_debug", [])
+                + ["Live PrizePicks fetch failed; using last successful cached slate."]
+            )
+            return cached_props
+        detail = " | ".join(fetch_notes[-8:]) if fetch_notes else "No attempts completed"
+        set_runtime_metric("prizepicks", "error", detail)
+        record_debug_error("prizepicks.fetch", detail)
+        if any("429 rate-limited" in note for note in fetch_notes):
+            raise RuntimeError(
+                f"PrizePicks is rate-limiting this Railway instance and no valid upcoming {sport_filter} "
+                "slate is cached yet. The scanner paused further requests for the cooldown window; retry once after "
+                "the cooldown so a successful response can seed the durable cache."
+            )
+        raise RuntimeError(f"PrizePicks returned no props. {detail}")
+
+    # Apply the same event-time gate to live responses and cached slates. The
+    # API can briefly retain pre-game rows after first pitch.
+    props = filter_usable_pp_cached_props(props, sport_filter)
+    if not props:
+        raise RuntimeError(
+            f"PrizePicks returned only started or closed {sport_filter} projections. "
+            "Wait for the next slate to be posted."
+        )
+
+    st.session_state["edge_fetch_debug"] = fetch_notes[-12:]
+    set_runtime_metric(
+        "prizepicks", "ok",
+        f"Live fetch · {len(props)} props · {sport_filter}",
+        fetched_at=datetime.utcnow().isoformat() + "Z",
+    )
+    set_runtime_metric(
+        "pp_slate", "ok",
+        f"Live slate · {len(props)} props",
+        source="live", fetched_at=datetime.utcnow().isoformat() + "Z",
+    )
+    save_pp_props_to_supabase(sport_filter, props)
+    save_pp_props_to_local(sport_filter, props)
+    save_pp_line_history_to_supabase(props, source="live")
+    return props
+
+
 # ─────────────────────────────────────────────
 # Product workspace navigation
 # ─────────────────────────────────────────────
@@ -19943,6 +20756,7 @@ if _active_view == "home":
     st.stop()
 
 if _active_view == "picks":
+    nbap_render_watchlist()
     render_pick_list_page()
     render_navigation_scroll_target("workspace-top")
     st.stop()
@@ -29343,492 +30157,6 @@ if st.session_state.active_sport == "wnba":
 # ═══════════════════════════════════════════════════════
 # EDGE MODE — PropIQ Edge Scanner
 # ═══════════════════════════════════════════════════════
-@st.cache_data(ttl=300, show_spinner=False)
-def fetch_all_pp_props(sport_filter: str = "Both") -> list:
-    """
-    Fetch PrizePicks props. Tries partner API first, backs off quickly on
-    rate limits, and falls back to cached slates.
-    """
-    import requests as _req
-    import time as _time
-    props = []
-    fetch_notes = []
-
-    def _league_projection_count(sport_name: str) -> Optional[int]:
-        """Read PrizePicks' own current projection count for a league."""
-        try:
-            r = _req.get(
-                "https://partner-api.prizepicks.com/leagues",
-                headers={
-                    "Accept": "application/json, text/plain, */*",
-                    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-                                  "AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36",
-                    "Referer": "https://prizepicks.com/",
-                    "Origin": "https://prizepicks.com",
-                },
-                timeout=10,
-            )
-            if not r.ok:
-                return None
-            target = str(sport_name or "").upper()
-            for league in r.json().get("data", []):
-                attrs = league.get("attributes", {}) or {}
-                league_name = str(attrs.get("name") or attrs.get("display_name") or "").upper()
-                if league_name == target:
-                    count = attrs.get("projections_count")
-                    return int(count) if count is not None else None
-        except Exception as e:
-            record_debug_error("prizepicks.league_status", e)
-        return None
-
-    # PrizePicks rate-limits server IPs unpredictably. Use a reasonably fresh
-    # last-good slate first so repeated scans do not hammer their API.
-    def _cache_slate_looks_valid(cached: list) -> bool:
-        """Reject old polluted slates caused by mixed PrizePicks responses."""
-        if not isinstance(cached, list) or not cached:
-            return False
-        try:
-            if sport_filter in ("NFL", "CFB"):
-                return len(cached) <= 1500 and all(
-                    p.get("sport") == sport_filter
-                    and nfl_market(p.get("stat")) is not None
-                    and int(p.get("line_selection_version", 0) or 0) >= PP_CACHE_MIN_LINE_SELECTION_VERSION
-                    for p in cached
-                )
-            if sport_filter == "MLB":
-                mlb_rows = [p for p in cached if p.get("sport") == "MLB"]
-                if mlb_rows and any(
-                    int(p.get("line_selection_version", 0) or 0)
-                    < PP_CACHE_MIN_LINE_SELECTION_VERSION
-                    for p in mlb_rows
-                ):
-                    return False
-                k_rows = [p for p in mlb_rows if is_mlb_strikeout_prop(p.get("stat", ""))]
-                hfs_rows = [p for p in mlb_rows if is_mlb_hitter_fantasy_prop(p.get("stat", ""))]
-                k_pitchers = {normalize_name(p.get("player", "")) for p in k_rows if p.get("player")}
-                # Validate the number of actual MLB athletes instead of raw
-                # projection rows; standard/goblin/demon variants can make a
-                # legitimate slate much larger than old fixed row caps allowed.
-                return bool(k_rows or hfs_rows) and len(mlb_rows) <= 2500 and len(k_pitchers) <= 100
-            if sport_filter == "WNBA":
-                rows = [p for p in cached if p.get("sport") == "WNBA"]
-                if rows and any(
-                    int(p.get("line_selection_version", 0) or 0)
-                    < PP_CACHE_MIN_LINE_SELECTION_VERSION
-                    for p in rows
-                ):
-                    return False
-                supported_rows = [p for p in rows if is_wnba_supported_prop(p.get("stat", ""))]
-                return len(rows) <= 1500 and len(supported_rows) <= 900
-            return len(cached) <= 1500
-        except Exception:
-            return False
-
-    force_live_key = f"pp_force_live_{sport_filter.lower()}"
-    force_live = bool(st.session_state.pop(force_live_key, False))
-    if not force_live:
-        cached_props = get_cached_pp_props_from_supabase(
-            sport_filter, max_age_minutes=PP_FRESH_SLATE_MINUTES
-        )
-        if cached_props and _cache_slate_looks_valid(cached_props):
-            return cached_props
-        cached_props = get_cached_pp_props_from_local(
-            sport_filter, max_age_minutes=PP_FRESH_SLATE_MINUTES
-        )
-        if cached_props and _cache_slate_looks_valid(cached_props):
-            return cached_props
-
-    def _stale_cache() -> Optional[list]:
-        if force_live:
-            return None
-        stale = get_cached_pp_props_from_supabase(sport_filter, max_age_minutes=1440)
-        if stale and _cache_slate_looks_valid(stale):
-            return stale
-        stale = get_cached_pp_props_from_local(sport_filter, max_age_minutes=1440)
-        if stale and _cache_slate_looks_valid(stale):
-            return stale
-        # A slate can be posted several days before play. Permit an older cache
-        # only when its own event timestamps prove that games are still upcoming.
-        stale = get_cached_pp_props_from_supabase(sport_filter, max_age_minutes=4320)
-        if stale and pp_cache_has_upcoming_event(stale) and _cache_slate_looks_valid(stale):
-            return stale
-        stale = get_cached_pp_props_from_local(sport_filter, max_age_minutes=4320)
-        if stale and pp_cache_has_upcoming_event(stale) and _cache_slate_looks_valid(stale):
-            return stale
-        return None
-
-    cooldown_key = f"pp_rate_limit_until_{sport_filter.lower()}"
-    cooldown_until = float(st.session_state.get(cooldown_key, 0) or 0)
-    now = _time.time()
-    if cooldown_until > now:
-        cached_props = _stale_cache()
-        wait_min = max(1, int((cooldown_until - now) / 60) + 1)
-        if cached_props:
-            st.session_state["edge_fetch_debug"] = (
-                st.session_state.get("edge_fetch_debug", [])
-                + [f"PrizePicks cooldown active ({wait_min} min left); using cached slate."]
-            )
-            return cached_props
-        raise RuntimeError(
-            f"PrizePicks is rate-limiting this Railway instance. Wait about {wait_min} minutes, "
-            "then clear cache and retry."
-        )
-
-    _all_leagues = [("7", "NBA"), ("2", "MLB"), ("3", "WNBA")]
-    if sport_filter == "NBA":  _all_leagues = [("7", "NBA")]
-    elif sport_filter == "MLB": _all_leagues = [("2", "MLB")]
-    elif sport_filter == "WNBA": _all_leagues = [("3", "WNBA")]
-    elif sport_filter in ("NFL", "CFB"):
-        # Discover the exact full-game league instead of treating an ID guess as verification.
-        league_response = _req.get("https://partner-api.prizepicks.com/leagues", timeout=10)
-        league_response.raise_for_status()
-        nfl_leagues = [row for row in league_response.json().get("data", [])
-                       if str(row.get("attributes", {}).get("name", "")).upper() in (CFB_LEAGUE_NAMES if sport_filter == "CFB" else {"NFL"})]
-        if len(nfl_leagues) != 1:
-            raise RuntimeError(f"Could not verify the PrizePicks full-game {sport_filter} league.")
-        _all_leagues = [(str(nfl_leagues[0]["id"]), sport_filter)]
-
-    def _parse(data: dict, sport: str, expected_league_id: str) -> Tuple[list, dict]:
-        """Parse only verified, supported PrizePicks player markets."""
-        expected_league_id = str(expected_league_id)
-        expected_sport = str(sport or "").upper()
-        included = data.get("included", []) or []
-        projections = data.get("data", []) or []
-
-        # PrizePicks can ignore league_id and return a large response. Validate
-        # the payload using its relationship metadata instead of raw row count.
-        payload_league_ids = set()
-        payload_league_names = set()
-        for item in included:
-            attrs = item.get("attributes", {}) or {}
-            if item.get("type") == "league":
-                payload_league_ids.add(str(item.get("id", "") or ""))
-                league_name = attrs.get("name") or attrs.get("display_name")
-                if league_name:
-                    payload_league_names.add("CFB" if str(league_name).upper() in CFB_LEAGUE_NAMES else str(league_name).upper())
-            rel = item.get("relationships", {}) or {}
-            rel_league_id = str(
-                ((rel.get("league", {}) or {}).get("data", {}) or {}).get("id", "")
-                or attrs.get("league_id", "")
-            )
-            if rel_league_id:
-                payload_league_ids.add(rel_league_id)
-            if attrs.get("league"):
-                payload_league_names.add("CFB" if str(attrs.get("league")).upper() in CFB_LEAGUE_NAMES else str(attrs.get("league")).upper())
-        for proj in projections:
-            attrs = proj.get("attributes", {}) or {}
-            rel = proj.get("relationships", {}) or {}
-            rel_league_id = str(
-                ((rel.get("league", {}) or {}).get("data", {}) or {}).get("id", "")
-                or attrs.get("league_id", "")
-            )
-            if rel_league_id:
-                payload_league_ids.add(rel_league_id)
-
-        payload_verified = (
-            expected_league_id in payload_league_ids
-            or expected_sport in payload_league_names
-        )
-        payload_exclusive = (
-            payload_verified
-            and not {league_id for league_id in payload_league_ids if league_id != expected_league_id}
-            and not {name for name in payload_league_names if name != expected_sport}
-        )
-
-        pmap = {}
-        for item in included:
-            if item.get("type") not in ("new_player", "player"):
-                continue
-            a = item.get("attributes", {}) or {}
-            rel = item.get("relationships", {}) or {}
-            player_league_id = str(
-                ((rel.get("league", {}) or {}).get("data", {}) or {}).get("id", "")
-                or a.get("league_id", "")
-            )
-            pmap[str(item.get("id", ""))] = {
-                "name": a.get("display_name") or a.get("name", ""),
-                "team": a.get("team_abbreviation") or a.get("team", ""),
-                "pos": a.get("position", ""),
-                "league_id": player_league_id,
-                "league_name": "CFB" if str(a.get("league", "") or "").upper() in CFB_LEAGUE_NAMES else str(a.get("league", "") or "").upper(),
-            }
-
-        def _canonical_market(stat_name: str) -> Optional[str]:
-            if expected_sport in ("NFL", "CFB"):
-                return nfl_market(stat_name)
-            if expected_sport == "NBA":
-                return nbap_market(stat_name)
-            if expected_sport == "MLB":
-                market = normalize_mlb_pitcher_prop_stat(stat_name)
-                return market if market in ("Strikeouts", "Hitter Fantasy Score") else None
-            if expected_sport == "WNBA":
-                market = normalize_wnba_prop_stat(stat_name)
-                return market if is_wnba_supported_prop(market) else None
-            return str(stat_name or "") or None
-
-        buckets = {}
-        skipped_league = 0
-        skipped_unsupported = 0
-        skipped_alternate = 0
-        for proj in projections:
-            a = proj.get("attributes", {}) or {}
-            stat = a.get("stat_type", "")
-            displayed_line = get_pp_displayed_line(a)
-            line = displayed_line.get("line")
-            odds_type = str(a.get("odds_type", "standard") or "standard").lower()
-            if line is None or not stat:
-                continue
-
-            market = _canonical_market(stat)
-            if not market:
-                skipped_unsupported += 1
-                continue
-            # Demon lines are deliberately harder alternate markets. The Edge
-            # Scanner exposes standard and optional goblin lines only.
-            if odds_type not in ("standard", "goblin"):
-                skipped_alternate += 1
-                continue
-
-            rel = proj.get("relationships", {}) or {}
-            proj_league_id = str(
-                ((rel.get("league", {}) or {}).get("data", {}) or {}).get("id", "")
-                or a.get("league_id", "")
-            )
-            player_rel = rel.get("new_player", {}) or rel.get("player", {}) or {}
-            pid = str((player_rel.get("data", {}) or {}).get("id", ""))
-            pi = pmap.get(pid, {})
-            player_league_id = str(pi.get("league_id", "") or "")
-            player_league_name = str(pi.get("league_name", "") or "").upper()
-
-            explicit_ids = {value for value in (proj_league_id, player_league_id) if value}
-            explicit_names = {player_league_name} if player_league_name else set()
-            if (
-                any(value != expected_league_id for value in explicit_ids)
-                or any(value != expected_sport for value in explicit_names)
-                or (not explicit_ids and not explicit_names and not payload_exclusive)
-            ):
-                skipped_league += 1
-                continue
-
-            name = pi.get("name", "")
-            if not name:
-                continue
-            if expected_sport in ("NFL", "CFB") and str(pi.get("pos", "")).upper() != "QB":
-                skipped_unsupported += 1
-                continue
-            if (
-                expected_sport == "MLB"
-                and market == "Strikeouts"
-                and str(pi.get("pos", "") or "").upper() not in ("P", "SP", "RP", "LHP", "RHP")
-            ):
-                skipped_unsupported += 1
-                continue
-            try:
-                line_value = float(line)
-            except (TypeError, ValueError):
-                continue
-            entry = {
-                "sport": sport,
-                "player": name,
-                "team": pi.get("team", ""),
-                "stat": market,
-                "pos": pi.get("pos", ""),
-                "line": line_value,
-                "base_line": displayed_line.get("base_line"),
-                "is_promo": bool(displayed_line.get("is_promo")),
-                "line_source": displayed_line.get("line_source", "line_score"),
-                "projection_id": str(proj.get("id", "") or ""),
-                "game_id": str(a.get("game_id", "") or ""),
-                "start_time": a.get("start_time") or a.get("end_time") or "",
-                "board_time": a.get("board_time") or "",
-                "updated_at": a.get("updated_at") or "",
-                "status": a.get("status") or "pre_game",
-                "is_goblin": odds_type == "goblin",
-                "is_demon": False,
-                "odds_type": odds_type,
-                "adjusted_odds": bool(a.get("adjusted_odds", False)),
-                "projection_type": a.get("projection_type") or "",
-                "group_key": a.get("group_key") or "",
-                "line_selection_version": PP_LINE_SELECTION_VERSION,
-            }
-            # `adjusted_odds` is now also true on ordinary two-way standard
-            # rows. PrizePicks' explicit odds type, promo flag, and line source
-            # determine payout class; the legacy boolean alone does not.
-            entry["is_reduced"] = is_reduced_payout_line(entry)
-            variant_key = "reduced" if entry["is_reduced"] else "standard"
-            event_key = pp_event_key(entry) or "upcoming"
-            key = (expected_sport, normalize_name(name), market, event_key)
-            buckets.setdefault(key, {"standard": [], "reduced": []})[variant_key].append(entry)
-
-        result = []
-        for variants in buckets.values():
-            standard = None
-            if variants["standard"]:
-                standard = max(variants["standard"], key=pp_projection_recency_key)
-                result.append(standard)
-            if variants["reduced"]:
-                # Promo, adjusted-payout, and Goblin rows share the same value
-                # class: lower Over line, reduced return. Preserve the lowest
-                # selectable row without allowing it to replace the standard.
-                reduced = select_lowest_pp_goblin_row(variants["reduced"], standard)
-                if reduced:
-                    result.append(reduced)
-
-        meta = {
-            "verified": payload_verified,
-            "exclusive": payload_exclusive,
-            "league_ids": sorted(payload_league_ids),
-            "skipped_league": skipped_league,
-            "skipped_unsupported": skipped_unsupported,
-            "skipped_alternate": skipped_alternate,
-            "markets": len(buckets),
-        }
-        return stamp_pp_slate_metadata(result, "live", 0.0), meta
-
-    _endpoints = [
-        ("https://partner-api.prizepicks.com/projections", "partner-api.prizepicks.com"),
-        ("https://api.prizepicks.com/projections", "api.prizepicks.com"),
-    ]
-    # One request per endpoint. Repeated page-size retries from the same Railway
-    # IP intensify Cloudflare throttling and do not create a missing slate.
-    _page_sizes = ["250"]
-    _base_headers = {
-        "Accept": "application/json, text/plain, */*",
-        "Accept-Language": "en-US,en;q=0.9",
-        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-                      "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        "Referer": "https://prizepicks.com/",
-        "Origin": "https://prizepicks.com",
-    }
-
-    for _league_id, _sport in _all_leagues:
-        _fetched = False
-        _blocked = False
-        _confirmed_empty = False
-        for _endpoint, _url_label in _endpoints:
-            if _fetched or _blocked or _confirmed_empty:
-                break
-            for _per_page in _page_sizes:
-                if _fetched or _blocked:
-                    break
-                _params = {
-                    "league_id": _league_id,
-                    "per_page": _per_page,
-                    "single_stat": "true",
-                    "is_live": "false",
-                }
-                _state_code = get_config_value("PRIZEPICKS_STATE_CODE")
-                if _state_code:
-                    _params["state_code"] = _state_code.upper()
-                try:
-                    r = _req.get(_endpoint, params=_params, headers=_base_headers, timeout=15)
-                    if r.status_code == 429:
-                        retry_raw = str(r.headers.get("Retry-After", "") or "").strip()
-                        try:
-                            cooldown_seconds = max(600, min(int(float(retry_raw)), 3600))
-                        except Exception:
-                            cooldown_seconds = 10 * 60
-                        fetch_notes.append(
-                            f"{_sport} {_url_label} {_per_page}: 429 rate-limited"
-                            + (f" · retry after {cooldown_seconds // 60} min" if cooldown_seconds else "")
-                        )
-                        st.session_state[cooldown_key] = _time.time() + cooldown_seconds
-                        # A 429 is normally IP-wide. Hitting the alternate host
-                        # immediately only deepens the block and cannot improve
-                        # the current scan, so move directly to the cache path.
-                        _blocked = True
-                        break
-                    if r.status_code == 403:
-                        fetch_notes.append(f"{_sport} {_url_label} {_per_page}: HTTP 403 blocked")
-                        if _url_label == "api.prizepicks.com":
-                            _blocked = True
-                        break
-                    if not r.ok:
-                        fetch_notes.append(f"{_sport} {_url_label} {_per_page}: HTTP {r.status_code}")
-                        continue
-                    data = r.json()
-                    row_count = len(data.get("data", []) or [])
-                    if row_count:
-                        parsed, parse_meta = _parse(data, _sport, _league_id)
-                        if not parse_meta.get("verified"):
-                            fetch_notes.append(
-                                f"{_sport} {_url_label} {_per_page}: league metadata could not be verified"
-                            )
-                            continue
-                        props.extend(parsed)
-                        fetch_notes.append(
-                            f"{_sport} {_url_label} {_per_page}: {row_count} rows, "
-                            f"{len(parsed)} supported props · league {_league_id} verified"
-                        )
-                        _fetched = True
-                        break
-                    fetch_notes.append(f"{_sport} {_url_label} {_per_page}: empty data")
-                    # A 200/empty response can be legitimate between slates.
-                    # Confirm against PrizePicks' league catalog before trying
-                    # more endpoints and turning an empty slate into a 429 storm.
-                    if _url_label == "partner-api.prizepicks.com":
-                        projection_count = _league_projection_count(_sport)
-                        if projection_count == 0:
-                            _confirmed_empty = True
-                            fetch_notes.append(
-                                f"{_sport} PrizePicks league catalog: 0 projections currently posted"
-                            )
-                            break
-                except Exception as e:
-                    fetch_notes.append(f"{_sport} {_url_label} {_per_page}: {type(e).__name__}")
-                    record_debug_error("prizepicks.fetch", e)
-
-    if not props:
-        if any("0 projections currently posted" in note for note in fetch_notes):
-            detail = " | ".join(fetch_notes[-4:])
-            set_runtime_metric("prizepicks", "info", detail)
-            st.session_state["edge_fetch_debug"] = fetch_notes[-8:]
-            raise RuntimeError(
-                f"PrizePicks currently lists 0 {sport_filter} projections. "
-                "The next slate has not been posted yet; try again after PrizePicks publishes new lines."
-            )
-        cached_props = _stale_cache()
-        if cached_props:
-            st.session_state["edge_fetch_debug"] = (
-                st.session_state.get("edge_fetch_debug", [])
-                + ["Live PrizePicks fetch failed; using last successful cached slate."]
-            )
-            return cached_props
-        detail = " | ".join(fetch_notes[-8:]) if fetch_notes else "No attempts completed"
-        set_runtime_metric("prizepicks", "error", detail)
-        record_debug_error("prizepicks.fetch", detail)
-        if any("429 rate-limited" in note for note in fetch_notes):
-            raise RuntimeError(
-                f"PrizePicks is rate-limiting this Railway instance and no valid upcoming {sport_filter} "
-                "slate is cached yet. The scanner paused further requests for the cooldown window; retry once after "
-                "the cooldown so a successful response can seed the durable cache."
-            )
-        raise RuntimeError(f"PrizePicks returned no props. {detail}")
-
-    # Apply the same event-time gate to live responses and cached slates. The
-    # API can briefly retain pre-game rows after first pitch.
-    props = filter_usable_pp_cached_props(props, sport_filter)
-    if not props:
-        raise RuntimeError(
-            f"PrizePicks returned only started or closed {sport_filter} projections. "
-            "Wait for the next slate to be posted."
-        )
-
-    st.session_state["edge_fetch_debug"] = fetch_notes[-12:]
-    set_runtime_metric(
-        "prizepicks", "ok",
-        f"Live fetch · {len(props)} props · {sport_filter}",
-        fetched_at=datetime.utcnow().isoformat() + "Z",
-    )
-    set_runtime_metric(
-        "pp_slate", "ok",
-        f"Live slate · {len(props)} props",
-        source="live", fetched_at=datetime.utcnow().isoformat() + "Z",
-    )
-    save_pp_props_to_supabase(sport_filter, props)
-    save_pp_props_to_local(sport_filter, props)
-    save_pp_line_history_to_supabase(props, source="live")
-    return props
 
 
 # ── Independent sportsbook confirmation ────────────────────────────────
