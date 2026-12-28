@@ -9859,6 +9859,7 @@ def render_nbap_scanner():
                 import sports_feeds
                 scan["source_notice"] += " " + sports_feeds.tank_status()
                 scan["warnings"] = [scan["source_notice"], sports_feeds.tank_league(nbap_season(date_key)[0])["source"]]
+                scan["warnings"].extend(["DATA SOURCE HEALTH", *sports_feeds.lineup_health(scan["results"])])
             scan["timings"] = {"Schedule and rosters": quotes_started - started, "PrizePicks quotes": quotes_at - quotes_started,
                                **scan.get("timings", {})}
             scan["filters"] = filters
