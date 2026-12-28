@@ -8392,16 +8392,25 @@ def nbap_tank_report(player, status):
     return dict(row, verified=True, reports=[row], fetched_at=now.isoformat(), feed_timestamp=stamp.isoformat())
 
 
-def nbap_tank_source(kind, identity, season, events=(), pid=None):
+def nbap_tank_source(kind, identity, season, events=(), pid=None, game=None):
     import sports_feeds
     if kind == "availability":
         report = identity.get("injury_report") or {}
         status = report.get("designation") or "Unknown"
         current = nbap_tank_report(identity,status)
-        if current:
+        lineup, reason = sports_feeds.tank_game_lineup(identity, game or {})
+        if lineup and lineup["status"] == "Out":
+            return lineup
+        if current and current["status"].lower() not in ("available", "probable"):
             return current
+        if lineup and status.lower() in ("unknown", "available", "probable"):
+            medical_note = (current or {}).get("note") or report.get("description")
+            return {**(current or {}), **lineup, "note":lineup["note"] + (
+                f". Injury report: {medical_note}" if medical_note else "")}
+        if current:
+            return dict(current, verified=False, note=f"{current.get('note','')} · {reason}")
         return {"status":status, "verified":False, "source":"Tank01 roster",
-                "note":f"Tank01: {status}. {report.get('description') or 'No dated game-day clearance'}",
+                "note":f"Tank01: {status}. {report.get('description') or 'No dated game-day clearance'}. {reason}",
                 "raw_status":report.get("designation") or "Unlisted",
                 "detail":report.get("description") or "", "fetched_at":identity["fetched_at"]}
     if kind == "league":
@@ -8423,7 +8432,7 @@ def nbap_source_jobs(player, game, date_key):
         return {"current":(nbap_tank_source, ("logs",tid,year,own,player["espn_id"])),
                 "own":(nbap_tank_source, ("team",tid,year,own)),
                 "opp":(nbap_tank_source, ("team",game["opponent_id"],year,opp)),
-                "availability":(nbap_tank_source, ("availability",player,year)),
+                "availability":(nbap_tank_source, ("availability",player,year,(),None,game)),
                 "league":(nbap_tank_source, ("league","NBA",year))}
     if game.get("provider") == "NBA.com" or player.get("provider") == "NBA.com":
         if game.get("provider") != player.get("provider"):
@@ -8655,7 +8664,7 @@ def nbap_prepare_scan_snapshots(players, date_key, progress=None):
             finish_snapshot(identity)
         for key, (source, args) in jobs.items():
             # Availability uses the roster object; normalize its identity for a stable key.
-            source_key = (source, (player["espn_id"], player["team_id"], date_key) if key == "availability" else args)
+            source_key = (source, (player["espn_id"], player["team_id"], game["game_id"], date_key) if key == "availability" else args)
             shared.setdefault(source_key, (source, args, []))[2].append((identity, key))
 
     def load(source, args, clock):
