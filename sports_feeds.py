@@ -633,6 +633,10 @@ def tank_directory(season):
         for field, side in (("history","team_id"),("opponent_history","opponent_id")):
             game[field] = tuple(sorted(past[game[side][5:]],reverse=True)[:12])
     pool = [v[0] for v in players.values() if len(v)==1]
+    for game in games:
+        game["out_teammates"] = {p["espn_id"]:p["name"] for p in pool
+            if p["team_id"] == game["team_id"] and isinstance(p["injury_report"],dict)
+            and str(p["injury_report"].get("designation","")).strip().lower()=="out"}
     if not games or not pool:
         raise ValueError("No verified Tank01 games or players")
     warm_upcoming_games(games)
