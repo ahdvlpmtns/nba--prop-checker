@@ -272,6 +272,8 @@ _tank_profiles = {}
 _tank_metrics_lock = threading.Lock()
 _lineup_lock = threading.Lock()
 _lineup_cache = {}
+_dunk_lock = threading.Lock()
+_dunk_cache = {}
 _warm_lock = threading.Lock()
 _warm_after = 0
 
@@ -296,17 +298,105 @@ def daily_lineups(day):
         return result
 
 
+def _dunk_slate(day, token):
+    # Per-process budget: at most eight full-slate lookups per Eastern game day.
+    with _dunk_lock:
+        used, expires, result = _dunk_cache.get(day, (0, 0, None))
+        if time.monotonic() < expires:
+            return result
+        if used >= 8:
+            return [], "DunkAPI daily lookup budget reached"
+        ttl = 600
+        try:
+            response = requests.post("https://mcp.dunkapi.com/v1/get_starting_lineups",
+                                     headers={"x-api-key":token}, json={"date":day},
+                                     timeout=4, allow_redirects=False)
+            if response.status_code != 200:
+                ttl = 3600 if response.status_code in (401,402,403,429) else ttl
+                result = [], f"DunkAPI HTTP {response.status_code}"
+            else:
+                slate = response.json()["data"]
+                if slate["date"] != day or not isinstance(slate["games"], list):
+                    raise ValueError("Invalid dated slate")
+                result = slate["games"], "DunkAPI HTTP 200: no matching confirmed lineup"
+        except (requests.RequestException, ValueError, KeyError, TypeError):
+            result = [], "DunkAPI lineup response unavailable or invalid"
+        _dunk_cache.clear()
+        _dunk_cache[day] = used+1, time.monotonic()+ttl, result
+        return result
+
+
+def _dunk_game_lineup(player, game, tip, now, token):
+    day = tip.date().isoformat()
+    rows, note = _dunk_slate(day, token)
+    codes = {"GS":"GSW", "PHO":"PHX", "SA":"SAS", "NY":"NYK", "NO":"NOP",
+             "UTAH":"UTA", "WSH":"WAS"}
+    def code(value):
+        return codes.get(value, value)
+
+    side = game["venue"]
+    other = "away" if side == "home" else "home"
+    names = {n.strip().casefold() for n in [player["name"], *player.get("aliases",[])] if n}
+    try:
+        matches = [g for g in rows if g["date"] == day and pd.Timestamp(g["starts_at"]) == tip
+                   and re.fullmatch(r"002\d{7}", str(g["nba_game_id"]))
+                   and code(g[side]) == code(game["team"]) and code(g[other]) == code(game["opponent"])]
+        if len(matches) != 1:
+            return None, note
+        teams = [t for t in matches[0]["teams"] if code(t["team"]) == code(game["team"])]
+        if len(teams) != 1 or teams[0]["lineup_status"] != "Confirmed":
+            return None, "DunkAPI: team lineup not confirmed"
+        team = teams[0]
+        def member_name(row):
+            value = row if isinstance(row,str) else row.get("name") or row.get("player_name")
+            if not isinstance(value,str) or len(value.strip().split()) < 2:
+                raise ValueError("Incomplete player identity")
+            return value.strip().casefold()
+        starters, inactive = team["starters"], team["inactive"]
+        if not isinstance(starters,list) or len(starters)!=5 or not isinstance(inactive,list):
+            return None, "DunkAPI: incomplete team lineup"
+        stamps = []
+        for starter in starters:
+            record = starter if isinstance(starter,dict) else {}
+            if record.get("status","Confirmed") != "Confirmed":
+                return None, "DunkAPI: individual starter not confirmed"
+            stamp = pd.Timestamp(record.get("confirmed_at") or team.get("confirmed_at"))
+            if stamp.tzinfo is None or not 0 <= (now-stamp).total_seconds() <= 6*3600:
+                return None, "DunkAPI confirmation timestamp not current"
+            stamps.append(stamp)
+        stamp = max(stamps)
+        five = {member_name(r) for r in starters}
+        out = {member_name(r) for r in inactive}
+        if len(five)!=5 or five & out or len(names & (five | out)) != 1:
+            return None, "DunkAPI: player absent or ambiguous in confirmed lineup"
+        state = "Out" if names & out else "Available"
+        label = "inactive" if state == "Out" else "starter"
+        return dict(status=state, verified=True, source="DunkAPI game lineup", raw_status=label,
+                    reported_at=stamp.isoformat(), fetched_at=now.isoformat(),
+                    note=f"DunkAPI confirmed {label} for {game['game_id']}; minutes not verified"), ""
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None, "DunkAPI: incomplete confirmation record"
+
+
 def tank_game_lineup(player, game):
     now = pd.Timestamp(utcnow()).tz_convert("America/New_York")
     tip = pd.to_datetime(game.get("kickoff"), utc=True, errors="coerce")
     pid = str(player.get("nba_crosswalk") or "")
-    if (pd.isna(tip) or tip <= now or not pid.isdigit() or player.get("team") != game.get("team")
+    if (pd.isna(tip) or tip <= now or player.get("team") != game.get("team")
             or game.get("venue") not in ("home", "away")):
         return None, "No verified pregame lineup identity"
     tip = tip.tz_convert("America/New_York")
     if tip.date() != now.date():
         return None, "Not today's lineup"
-    games, note = daily_lineups(tip.strftime("%Y%m%d"))
+    games, note = (daily_lineups(tip.strftime("%Y%m%d")) if pid.isdigit()
+                   else ([], "NBA player ID unavailable"))
+    if not games:
+        token = os.getenv("DUNKAPI_API_KEY","").strip()
+        if not token:
+            return None, note + "; DunkAPI fallback not configured"
+        if (tip-now).total_seconds() > 90*60:
+            return None, note + "; DunkAPI check opens 90 minutes before tip"
+        return _dunk_game_lineup(player, game, tip, now, token)
     side = game["venue"] + "Team"
     other = "awayTeam" if side == "homeTeam" else "homeTeam"
     codes = {"GS":"GSW", "PHO":"PHX", "SA":"SAS", "NY":"NYK", "NO":"NOP", "UTAH":"UTA", "WSH":"WAS"}
@@ -343,7 +433,36 @@ def tank_game_lineup(player, game):
                 fetched_at=now.isoformat(), note=f"NBA confirmed {state.lower()} for {game['game_id']}; minutes not verified"), ""
 
 
-def _warm_final_boxes(keys, settings):
+def lineup_health(results):
+    from collections import Counter
+    counts = Counter()
+    seen = set()
+    for result in results:
+        snap = result["snapshot"]
+        identity = (snap["player"]["espn_id"],snap["game"]["game_id"])
+        if identity in seen:
+            continue
+        seen.add(identity)
+        a = snap.get("availability",{})
+        status = str(a.get("status","Unknown"))
+        if status.lower() not in ("unknown","available","active/unlisted","probable"):
+            label = "Reported risk: " + status
+        elif a.get("verified"):
+            label = "Verified: " + str(a.get("source","unknown source"))
+        else:
+            label = "Pending verification: " + str(a.get("note","No report")).split(". ")[-1]
+        counts[label] += 1
+    day = pd.Timestamp(utcnow()).tz_convert("America/New_York").date().isoformat()
+    with _dunk_lock:
+        used, _, response = _dunk_cache.get(day,(0,0,None))
+    state = "not configured" if not os.getenv("DUNKAPI_API_KEY","").strip() else "configured; not queried today in this process"
+    if response:
+        state = f"HTTP 200, {len(response[0])} games" if response[0] else response[1]
+    return [f"DunkAPI: {state} | {used}/8 daily lookups in this process",
+            *[f"{n} player-games | {label}" for label,n in counts.most_common()]]
+
+
+def _warm_final_boxes(keys, settings, events=None):
     url, headers = settings
     for offset in range(0,len(keys),16):
         batch = keys[offset:offset+16]
@@ -366,7 +485,13 @@ def _warm_final_boxes(keys, settings):
                 if not 0 <= age < 180*86400:
                     continue
                 body = json.loads(gzip.decompress(base64.b64decode(row["payload"])))[0]["body"]
-                tank_box(body, key[len("tank-v1-"):])
+                gid = key[len("tank-v1-"):]
+                teams, logs = tank_box(body, gid)
+                if events and gid in events:
+                    start, _, home, away = events[gid]
+                    date = pd.Timestamp(start)
+                    if teams[home][2]=="home" and teams[away][2]=="away" and date < utcnow():
+                        _record_final(date.year + int(date.month >= 9),gid,date,teams,logs)
                 with _tank_locks[key]:
                     if _tank_cache.get(key,(0,))[0] <= time.monotonic():
                         data = body, stamp.isoformat(), "Supabase (preloaded)"
@@ -383,14 +508,14 @@ def warm_upcoming_games(games):
     with _warm_lock:
         if time.monotonic() < _warm_after:
             return
-        cutoff = utcnow() + pd.Timedelta(hours=36)
-        keys = sorted({"tank-v1-"+e[1] for g in games if pd.Timestamp(g["kickoff"]) <= cutoff
+        events = {e[1]:e for g in games
                        for field in ("history","opponent_history") for e in g[field]
-                       if re.fullmatch(r"\d{8}_[A-Z0-9]+@[A-Z0-9]+", e[1])},reverse=True)
-        keys = [k for k in keys if _tank_cache.get(k,(0,))[0] <= time.monotonic()][:180]
+                       if re.fullmatch(r"\d{8}_[A-Z0-9]+@[A-Z0-9]+", e[1])}
+        keys = ["tank-v1-"+gid for gid in sorted(events,reverse=True)
+                if _tank_cache.get("tank-v1-"+gid,(0,))[0] <= time.monotonic()][:240]
         _warm_after = time.monotonic()+1800
         if keys:
-            threading.Thread(target=_warm_final_boxes,args=(keys,settings),daemon=True,
+            threading.Thread(target=_warm_final_boxes,args=(keys,settings,events),daemon=True,
                              name="nba-supabase-preload").start()
 
 
@@ -552,6 +677,15 @@ def tank_box(box, gid):
     return teams, logs
 
 
+def _record_final(season,gid,date,teams,logs):
+    poss = sum(t[1] for t in teams.values())/2
+    with _tank_metrics_lock:
+        for tid in teams:
+            mins = sum(p["MIN"] for p in logs.values() if p["team_id"]=="tank:"+tid)
+            if 220 <= mins <= 365:
+                _tank_profiles[season,tid,gid] = (date,poss,mins,teams[tid][0])
+
+
 def tank_history(identity, season, events):
     tid = identity[5:]
     rows, players, warnings = [], [], []
@@ -571,11 +705,7 @@ def tank_history(identity, season, events):
                 raise ValueError("Incomplete minutes")
             rows.append(dict(event, pace=poss*240/minutes, def_rating=100*teams[opp][0]/poss))
             # Both sides of one final contribute, even if only one team has props.
-            with _tank_metrics_lock:
-                for team_id in teams:
-                    mins = sum(p["MIN"] for p in logs.values() if p["team_id"]=="tank:"+team_id)
-                    if 220 <= mins <= 365:
-                        _tank_profiles[season,team_id,gid] = (event["date"],poss,mins,teams[team_id][0])
+            _record_final(season,gid,event["date"],teams,logs)
             players.extend(dict(event, player_id=pid, **p) for pid,p in own.items())
         except (ValueError,KeyError,TypeError) as err:
             warnings.append(f"Box {gid}: {err}")
@@ -605,6 +735,7 @@ def tank_league(season):
     rating = 100*points/possessions if possessions else 0
     usable = len(counts)==30 and min(counts.values())>=3 and 60 <= pace <= 160 and 50 <= rating <= 200
     source = f"Tank01 cached finals, last 30 days: {len(counts)}/30 teams, {games//2} games"
+    source += f"; {sum(n>=3 for n in counts.values())}/30 teams with 3+ finals"
     return dict(usable=usable, verified=False, method="tank_box_estimate", teams=len(counts),
                 team_games=games, checked_at=now.isoformat(), pace=pace if usable else 100.,
                 def_rating=rating if usable else 114.,
