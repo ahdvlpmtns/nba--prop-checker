@@ -390,13 +390,15 @@ def tank_game_lineup(player, game):
         return None, "Not today's lineup"
     games, note = (daily_lineups(tip.strftime("%Y%m%d")) if pid.isdigit()
                    else ([], "NBA player ID unavailable"))
-    if not games:
+    def fallback(reason):
         token = os.getenv("DUNKAPI_API_KEY","").strip()
         if not token:
-            return None, note + "; DunkAPI fallback not configured"
+            return None, reason + "; DunkAPI fallback not configured"
         if (tip-now).total_seconds() > 90*60:
-            return None, note + "; DunkAPI check opens 90 minutes before tip"
+            return None, reason + "; DunkAPI check opens 90 minutes before tip"
         return _dunk_game_lineup(player, game, tip, now, token)
+    if not games:
+        return fallback(note)
     side = game["venue"] + "Team"
     other = "awayTeam" if side == "homeTeam" else "homeTeam"
     codes = {"GS":"GSW", "PHO":"PHX", "SA":"SAS", "NY":"NYK", "NO":"NOP", "UTAH":"UTA", "WSH":"WAS"}
@@ -418,16 +420,18 @@ def tank_game_lineup(player, game):
                 stamp = pd.Timestamp(row["timestamp"])
                 if stamp.tzinfo is None:
                     stamp = stamp.tz_localize("America/New_York")
-                if not 0 <= (now-stamp).total_seconds() <= 6*3600:
-                    return None, "NBA lineup timestamp not current"
-                if row["lineupStatus"] != "Confirmed" or row["rosterStatus"] not in ("Active","Inactive"):
-                    return None, "NBA lineup not confirmed"
-                found.append((row["rosterStatus"], stamp))
+                found.append((row["rosterStatus"], stamp, row["lineupStatus"]))
     except (KeyError, TypeError, ValueError, AttributeError):
         return None, "NBA lineup record incomplete"
+    if not found:
+        return fallback("NBA lineup missing for this player and game")
     if len(found) != 1:
-        return None, note
-    state, stamp = found[0]
+        return None, "Ambiguous NBA lineup identity"
+    state, stamp, confirmation = found[0]
+    if not 0 <= (now-stamp).total_seconds() <= 6*3600:
+        return fallback("NBA lineup timestamp not current")
+    if confirmation != "Confirmed" or state not in ("Active","Inactive"):
+        return fallback("NBA lineup not confirmed")
     return dict(status="Available" if state == "Active" else "Out", verified=True,
                 source="NBA game lineup", raw_status=state, reported_at=stamp.isoformat(),
                 fetched_at=now.isoformat(), note=f"NBA confirmed {state.lower()} for {game['game_id']}; minutes not verified"), ""
