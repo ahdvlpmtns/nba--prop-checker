@@ -270,6 +270,128 @@ _tank_pause = 0
 _tank_remaining = None
 _tank_profiles = {}
 _tank_metrics_lock = threading.Lock()
+_lineup_lock = threading.Lock()
+_lineup_cache = {}
+_warm_lock = threading.Lock()
+_warm_after = 0
+
+
+def daily_lineups(day):
+    with _lineup_lock:
+        saved = _lineup_cache.get(day)
+        if saved and time.monotonic() < saved[0]:
+            return saved[1]
+        try:
+            resp = requests.get(f"https://stats.nba.com/js/data/leaders/00_daily_lineups_{day}.json",
+                                timeout=4, allow_redirects=False)
+            resp.raise_for_status()
+            games = resp.json()["games"]
+            if not isinstance(games, list):
+                raise ValueError("Invalid slate")
+            result = games, "No confirmed game-specific lineup record"
+        except (requests.RequestException, KeyError, ValueError, TypeError):
+            result = [], "NBA game-specific lineup feed unavailable"
+        _lineup_cache.clear()
+        _lineup_cache[day] = time.monotonic() + (90 if result[0] else 600), result
+        return result
+
+
+def tank_game_lineup(player, game):
+    now = pd.Timestamp(utcnow()).tz_convert("America/New_York")
+    tip = pd.to_datetime(game.get("kickoff"), utc=True, errors="coerce")
+    pid = str(player.get("nba_crosswalk") or "")
+    if (pd.isna(tip) or tip <= now or not pid.isdigit() or player.get("team") != game.get("team")
+            or game.get("venue") not in ("home", "away")):
+        return None, "No verified pregame lineup identity"
+    tip = tip.tz_convert("America/New_York")
+    if tip.date() != now.date():
+        return None, "Not today's lineup"
+    games, note = daily_lineups(tip.strftime("%Y%m%d"))
+    side = game["venue"] + "Team"
+    other = "awayTeam" if side == "homeTeam" else "homeTeam"
+    codes = {"GS":"GSW", "PHO":"PHX", "SA":"SAS", "NY":"NYK", "NO":"NOP", "UTAH":"UTA", "WSH":"WAS"}
+    names = {str(n).strip().casefold() for n in [player["name"], *player.get("aliases", [])] if n}
+    found = []
+    try:
+        for g in games:
+            if (not re.fullmatch(r"002\d{7}", str(g["gameId"])) or str(g["gameStatus"]) != "1"
+                    or str(g["gameStatusText"]).strip().upper() != tip.strftime("%I:%M %p ET").lstrip("0")
+                    or g[side]["teamAbbreviation"] != codes.get(game["team"],game["team"])
+                    or g[other]["teamAbbreviation"] != codes.get(game["opponent"],game["opponent"])):
+                continue
+            for row in g[side]["players"]:
+                if str(row.get("personId")) != pid:
+                    continue
+                if (str(row.get("playerName","")).strip().casefold() not in names
+                        or not g[side].get("teamId") or str(row.get("teamId")) != str(g[side]["teamId"])):
+                    return None, "NBA lineup identity mismatch"
+                stamp = pd.Timestamp(row["timestamp"])
+                if stamp.tzinfo is None:
+                    stamp = stamp.tz_localize("America/New_York")
+                if not 0 <= (now-stamp).total_seconds() <= 6*3600:
+                    return None, "NBA lineup timestamp not current"
+                if row["lineupStatus"] != "Confirmed" or row["rosterStatus"] not in ("Active","Inactive"):
+                    return None, "NBA lineup not confirmed"
+                found.append((row["rosterStatus"], stamp))
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None, "NBA lineup record incomplete"
+    if len(found) != 1:
+        return None, note
+    state, stamp = found[0]
+    return dict(status="Available" if state == "Active" else "Out", verified=True,
+                source="NBA game lineup", raw_status=state, reported_at=stamp.isoformat(),
+                fetched_at=now.isoformat(), note=f"NBA confirmed {state.lower()} for {game['game_id']}; minutes not verified"), ""
+
+
+def _warm_final_boxes(keys, settings):
+    url, headers = settings
+    for offset in range(0,len(keys),16):
+        batch = keys[offset:offset+16]
+        try:
+            resp = requests.get(url, params={"cache_key":"in.("+",".join(batch)+")",
+                                "select":"cache_key,fetched_at,payload"}, headers=headers, timeout=5)
+            resp.raise_for_status()
+            rows = resp.json()
+            if not isinstance(rows,list):
+                return
+        except (ValueError, requests.RequestException):
+            return
+        for row in rows:
+            try:
+                key = row["cache_key"]
+                if key not in batch:
+                    continue
+                stamp = pd.Timestamp(row["fetched_at"])
+                age = (utcnow()-stamp).total_seconds()
+                if not 0 <= age < 180*86400:
+                    continue
+                body = json.loads(gzip.decompress(base64.b64decode(row["payload"])))[0]["body"]
+                tank_box(body, key[len("tank-v1-"):])
+                with _tank_locks[key]:
+                    if _tank_cache.get(key,(0,))[0] <= time.monotonic():
+                        data = body, stamp.isoformat(), "Supabase (preloaded)"
+                        _tank_cache[key] = time.monotonic()+180*86400-age, data, None
+            except (ValueError, KeyError, TypeError, IndexError, OSError, EOFError, AttributeError):
+                continue
+
+
+def warm_upcoming_games(games):
+    global _warm_after
+    settings = store_settings()
+    if not settings:
+        return
+    with _warm_lock:
+        if time.monotonic() < _warm_after:
+            return
+        cutoff = utcnow() + pd.Timedelta(hours=36)
+        keys = sorted({"tank-v1-"+e[1] for g in games if pd.Timestamp(g["kickoff"]) <= cutoff
+                       for field in ("history","opponent_history") for e in g[field]
+                       if re.fullmatch(r"\d{8}_[A-Z0-9]+@[A-Z0-9]+", e[1])},reverse=True)
+        keys = [k for k in keys if _tank_cache.get(k,(0,))[0] <= time.monotonic()][:180]
+        _warm_after = time.monotonic()+1800
+        if keys:
+            threading.Thread(target=_warm_final_boxes,args=(keys,settings),daemon=True,
+                             name="nba-supabase-preload").start()
 
 
 def tank_status():
@@ -349,6 +471,7 @@ def tank_directory(season):
             players[key].append(dict(name=name, label=f"{name} ({code})", espn_id="tank:"+key,
                 aliases=sorted({p[k] for k in ("espnName","nbaComName","bRefName") if p.get(k)}),
                 espn_crosswalk=str(p.get("espnID") or ""),
+                nba_crosswalk=str(p.get("nbaComID") or ""),
                 team_id="tank:"+tid, team=code, image="", roster_status="active", provider="Tank01",
                 injury_report=p.get("injury") or {}, fetched_at=stamp))
         for gid, row in team["teamSchedule"].items():
@@ -387,6 +510,7 @@ def tank_directory(season):
     pool = [v[0] for v in players.values() if len(v)==1]
     if not games or not pool:
         raise ValueError("No verified Tank01 games or players")
+    warm_upcoming_games(games)
     notice = (f"Tank01 · roster and schedule fetched {stamp} ({origin}). Last 12 team games this season only. "
               "Unverified participation limits recommendations to WATCH.")
     return dict(provider="Tank01", players=pool, games=sorted(games,key=lambda g:g["kickoff"]),
