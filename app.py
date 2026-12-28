@@ -6896,7 +6896,7 @@ def render_cfb_scanner():
         st.download_button("Download debugger", report, "cfb-scanner-debug.txt", key="cfb_debug_download")
 
 
-NBA_POINTS_MODEL_VERSION = "nba-points-v2.3-injury-context-beta"
+NBA_POINTS_MODEL_VERSION = "nba-points-v2.4-workload-mix-beta"
 NBAP_ESPN = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
 NBAP_LOG_COLUMNS = ["event_id", "date", "season", "phase", "team_id", "opponent_id", "venue", "MIN", "PTS", "FGM", "FGA", "FG3M", "FG3A", "FTM", "FTA", "REB", "AST"]
 # Display-only ESPN team labels; never used to match a forecast or roster.
@@ -8859,8 +8859,8 @@ def nbap_latest_game_sensitivity(result, prepared=None):
                             "role_rows": [r for r in result["snapshot"].get("role_rows", []) if str(r["event_id"]) != latest]}
                 prepared["without_latest"] = nbap_model_inputs(snapshot)
             inputs = prepared["without_latest"]
-            law = nbap_points_distribution(inputs["projection"], inputs["sigma"], result["line"])
-            alternate = {**inputs, "sample": len(inputs["logs"]), "probability": law[result["side"].lower()]}
+            alternate = nbap_model(result["snapshot"], "Points", result["line"], result["side"],
+                                   include_sensitivity=False, prepared={"full":inputs})
     except ValueError as err:
         return {**check, "reason": str(err)}
     return {**check, "status": "available", "remaining_games": alternate["sample"],
@@ -9059,7 +9059,41 @@ def nbap_model(snapshot, market, line, side, line_type="Manual line - verify mar
     projection, projected_minutes = inputs["projection"], inputs["projected_minutes"]
     flags, gates, trace = (list(inputs[k]) for k in ("flags", "gates", "trace"))
     confidence, health = inputs["confidence"], inputs["health"]
+    baseline = nbap_points_distribution(projection, inputs["sigma"], line)
+    split = snapshot.get("absence_split")
+    change = 0.
+    note = ""
+    if split:
+        a,b = split["with"],split["without"]
+        def describe(group):
+            return (f"{group['n']} games: {group['MIN']:.1f} min, {group['FGA']:.1f} FGA, "
+                    f"{group['PTS']:.1f} pts, {group['ppm']:.2f} pts/min") if group["n"] else "No games"
+        note = f"{split['name']} listed out by Tank01 (game status unverified). With: {describe(a)}. Without: {describe(b)}."
+        if min(a["n"],b["n"]) >= 3 and min(a["MIN"],b["MIN"]) >= 12 and abs(a["MIN"]-b["MIN"]) <= 6:
+            delta = (b["FGA"]/b["MIN"]-a["FGA"]/a["MIN"])*projected_minutes
+            change = float(np.clip(delta*a["n"]/(a["n"]+b["n"])*b["n"]/(b["n"]+6),-1.5,1.5))
+        else:
+            note += " Insufficient comparable games."
+            split = None
+        note += f" Opportunity adjustment: {change:+.2f} pts."
+        trace.append(dict(signal="Teammate opportunity",value=snapshot["absence_split"]["name"],effect=note))
+    projection = max(0.,projection+change)
+    trial = nbap_workload_trial(dict(snapshot=dict(snapshot,absence_split=split),logs=inputs["logs"],
+        health_context=health,projected_minutes=projected_minutes,projection=projection,
+        sigma=inputs["sigma"],line=line,side=side))
     distribution = nbap_points_distribution(projection, inputs["sigma"], line)
+    if trial:
+        # Moment-match a bounded mixture so interval and scoring use one count law.
+        weight = .4
+        variance = ((1-weight)*inputs["sigma"]**2 + weight*trial["variance"]
+                    + weight*(1-weight)*(projection-trial["mean"])**2)
+        projection += weight*(trial["mean"]-projection)
+        projected_minutes += weight*(trial["minutes"]-projected_minutes)
+        distribution = nbap_points_distribution(projection,float(np.sqrt(variance)),line)
+        trace.append(dict(signal="Workload and scoring mix",value=trial["mix"],
+            effect=f"{trial['note']} · 40% weight: {inputs['projected_minutes']:.2f} to {projected_minutes:.2f} min; {inputs['projection']:.2f} to {projection:.2f} pts including opportunity; SD {inputs['sigma']:.2f} to {distribution['sigma']:.2f}"))
+    else:
+        trace.append(dict(signal="Workload and scoring mix",value="Unavailable",effect="Base workload retained; need six complete current-team games"))
     over, under, push, sigma = (distribution[k] for k in ("over", "under", "push", "sigma"))
     probability = over if side == "Over" else under
     score = int(round(.7 * probability * 100 + .3 * confidence))
@@ -9108,26 +9142,10 @@ def nbap_model(snapshot, market, line, side, line_type="Manual line - verify mar
             "historical_minutes_anchor": inputs["baseline_minutes"], "role_weight": inputs["role_weight"],
             "sample_credit": inputs["sample_credit"], "latest_game_weight": float(weights[0])}
     result["health_context"] = dict(health)
-    split = snapshot.get("absence_split")
-    if split and include_sensitivity:
-        a,b = split["with"],split["without"]
-        def describe(group):
-            return (f"{group['n']} games: {group['MIN']:.1f} min, {group['FGA']:.1f} FGA, "
-                    f"{group['PTS']:.1f} pts, {group['ppm']:.2f} pts/min") if group["n"] else "No games"
-        note = f"{split['name']} listed out by Tank01 (game status unverified). With: {describe(a)}. Without: {describe(b)}."
-        if min(a["n"],b["n"]) >= 3 and min(a["MIN"],b["MIN"]) >= 12 and abs(a["MIN"]-b["MIN"]) <= 6:
-            # Only test the opportunity difference not already represented in the pooled sample.
-            delta = (b["FGA"]/b["MIN"]-a["FGA"]/a["MIN"])*projected_minutes
-            change = max(-1.5,min(1.5,delta*a["n"]/(a["n"]+b["n"])*b["n"]/(b["n"]+6)))
-            trial = max(0,projection+change)
-            dist = nbap_points_distribution(trial,sigma,line)
-            if dist["push"] < 1:
-                result["absence_shadow"] = dist[side.lower()]/(1-dist["push"])
-                note += f" Test projection: {trial:.1f} points."
-        else:
-            note += " Too few comparable games for a test projection."
-        result["absence_note"] = note + " No live score change."
-        trace.append(dict(signal="Teammate absence test",value=split["name"],effect=result["absence_note"]))
+    result["absence_note"] = note
+    result["workload_trial"] = trial
+    if baseline["push"] < 1:
+        result["baseline_v23"] = baseline[side.lower()]/(1-baseline["push"])
     result["minutes_sensitivity"] = nbap_minutes_sensitivity(result)
     result["entry_blockers"] = entry_blockers
     result["evidence_warning_penalty"] = inputs["warning_penalty"]
@@ -9236,6 +9254,7 @@ def nbap_replay_package(result):
     inputs = {"version": result["version"], "captured_at": source["captured_at"],
               "player": {k: source["player"][k] for k in player_keys if k in source["player"]},
               "game": {k: source["game"][k] for k in game_keys if k in source["game"]},
+              "absence_split":source.get("absence_split"),
               "logs": result["logs"][NBAP_LOG_COLUMNS].to_dict("records"),
               "role_rows": [{k: row[k] for k in ("event_id", "date", "season", "phase", "team_id", "player_id", "name", "MIN", "PTS", "started") if k in row}
                             for row in source.get("role_rows", [])],
@@ -9330,6 +9349,77 @@ def nbap_model_interval(result):
                 low = mid + 1
         bounds.append(low)
     return bounds
+
+
+def nbap_workload_trial(result):
+    """Replace part of the observed variance, rather than adding workload noise twice."""
+    import math
+    import numpy as np
+    snap, logs = result["snapshot"], result["logs"]
+    recent = logs[(logs.team_id == snap["player"]["team_id"]) &
+                  (logs.season == snap["game"]["season"])].sort_values("date",ascending=False).head(12)
+    cols = ["MIN","PTS","FGM","FGA","FG3M","FG3A","FTM","FTA"]
+    if len(recent)<6 or not set(cols).issubset(recent.columns):
+        return None
+    data = recent[cols].apply(pd.to_numeric,errors="coerce").to_numpy(dtype=float,na_value=np.nan)
+    mins,pts,fg,fga,three,ta,ft,fta = data.T
+    anchor = result["projected_minutes"]
+    if (not np.isfinite(data).all() or (data<0).any() or min(mins)<=0 or anchor<=0
+            or not pts.sum() or (three>ta).any() or (ft>fta).any() or (fg<three).any()
+            or (fg-three>fga-ta).any() or not np.all(pts==2*fg+three+ft)):
+        return None
+    mix = (f"L{len(pts)} scoring: {2*(fg-three).sum()/pts.sum():.0%} two-pointers, "
+           f"{3*three.sum()/pts.sum():.0%} threes, {ft.sum()/pts.sum():.0%} free throws")
+    center = .7*anchor + .3*np.median(mins[:3])
+    reasons = []
+    split = snap.get("absence_split")
+    if split and min(split["with"]["n"],split["without"]["n"])>=3:
+        center += np.clip(.2*(split["without"]["MIN"]-split["with"]["MIN"]),-2,2)
+        reasons.append("teammate split")
+    tip = pd.Timestamp(snap["game"]["kickoff"]).tz_convert("America/New_York").date()
+    last = pd.Timestamp(recent.iloc[0]["date"]).tz_convert("America/New_York").date()
+    low,high = np.percentile(mins,[20,80])
+    if (tip-last).days==1 and mins[0]>=35:
+        low -= 2
+        reasons.append("heavy back-to-back")
+    spread = pd.to_numeric(snap["game"].get("spread"),errors="coerce")
+    if pd.notna(spread) and abs(spread)>=10:
+        low -= 3
+        reasons.append("double-digit spread")
+    health = result["health_context"]
+    if health.get("return_watch") or health.get("absence_games"):
+        low -= 3
+        reasons.append("return / absence risk")
+    cap = health.get("reported_minutes_limit") or 48
+    if cap<48:
+        reasons.append("reported limit")
+    scenarios = np.clip([min(low,center),center,max(high,center)],0,cap)
+    # Shot-specific variance at typical volume, with weak shooting priors.
+    variance = 0.
+    for made,attempts,value,prior in ((fg-three,fga-ta,2,.52),(three,ta,3,.36),(ft,fta,1,.78)):
+        rate = (made.sum()+10*prior)/(attempts.sum()+10)
+        variance += value**2 * attempts.sum()/mins.sum()*rate*(1-rate)
+    ppm = result["projection"]/anchor
+    residual = float(np.var(pts-mins*ppm))
+    rows = []
+    hit = push = 0.
+    avg_min = second = 0.
+    for label,m,w in zip(("Conservative","Typical","Extended"),scenarios,(.2,.6,.2)):
+        mean = float(m*ppm)
+        sd = math.sqrt(max(1.,.5*max(0,result["sigma"]**2-ppm**2*np.var(mins))+.25*residual+.25*m*variance))
+        law = nbap_points_distribution(mean,sd,result["line"])
+        avg_min += w*float(m)
+        second += w*(mean**2+law["sigma"]**2)
+        chance = law[result["side"].lower()]
+        hit += w*chance
+        push += w*law["push"]
+        rows.append(dict(Scenario=label,Minutes=round(float(m),1),Points=round(mean,1),Chance=f"{chance:.1%}"))
+    if push>=1:
+        return None
+    note = " · ".join(f"{r['Scenario']} {r['Minutes']}m / {r['Points']} pts" for r in rows)
+    note += f" · 20/60/20 blend {hit:.1%} {result['side']} · " + ", ".join(["recent minutes",*reasons])
+    return dict(rows=rows,mix=mix,note=note,minutes=avg_min,mean=ppm*avg_min,
+                variance=max(0.,second-(ppm*avg_min)**2))
 
 
 def nbap_minutes_sensitivity(result):
@@ -9443,7 +9533,7 @@ def nbap_prediction_result(result):
             "sample_credit": result.get("sample_credit"), "latest_game_weight": result.get("latest_game_weight"),
             "latest_game_sensitivity": result.get("latest_game_sensitivity"),
             "nba_health_context":result.get("health_context"), "nba_availability_report":replay["snapshot"]["availability"],
-            "nba_absence_shadow_v1":result.get("absence_shadow"),
+            "nba_baseline_v23":result.get("baseline_v23"),
             "nba_minutes_sensitivity":result.get("minutes_sensitivity"),
             "nba_uncertainty_audit":result.get("uncertainty_audit"), "nba_source_audit":result["snapshot"].get("source_audit", {}),
             "evidence_warning_penalty":result.get("evidence_warning_penalty"),
@@ -9605,6 +9695,12 @@ def nbap_render_result(result, key):
             st.caption(f"ESPN estimated return date: {availability['expected_return']} · Not a confirmed return or minutes clearance.")
         st.dataframe(pd.DataFrame([{"Scenario":r["scenario"], "Minutes":round(r["minutes"], 1), "Projected points":round(r["projection"], 1), "Selected-side chance":f"{r['probability']:.1%}"} for r in result.get("minutes_sensitivity", [])]), hide_index=True, use_container_width=True)
         st.caption("Diagnostic scenarios hold scoring rate and SD constant. They do not change the active forecast or recommendation.")
+    if result.get("workload_trial"):
+        trial = result["workload_trial"]
+        with st.expander("Minutes and scoring mix · v2.4"):
+            st.caption(trial["mix"])
+            st.dataframe(pd.DataFrame(trial["rows"]),hide_index=True,use_container_width=True)
+            st.caption(trial["note"] + ". These scenarios contribute 40% of the final projection.")
     render_recent_performance(
         result["logs"].PTS, result["line"], result["side"], result["logs"].date, key=f"{key}_trend",
         opponents=[("vs " if r.venue == "home" else "@ " if r.venue == "away" else "")
@@ -11341,7 +11437,7 @@ def build_model_prediction_rows(results: list, scan_id: str,
             "sample_credit", "latest_game_weight", "latest_game_sensitivity",
             "nba_replay_input",
             "nba_uncertainty_audit", "nba_source_audit", "evidence_warning_penalty",
-            "nba_health_context", "nba_availability_report", "nba_minutes_sensitivity", "nba_absence_shadow_v1",
+            "nba_health_context", "nba_availability_report", "nba_minutes_sensitivity", "nba_absence_shadow_v1", "nba_workload_mix_v1", "nba_baseline_v23",
             "entry_blockers",
             "nfl_game_snapshot", "nfl_game_price",
             "nba_game_snapshot", "nba_game_price",
@@ -12687,6 +12783,8 @@ def _learning_nba_validation(predictions: list, version: str, source: str = "All
         shadow = signals.get("nba_absence_shadow_v1")
         rows.append({"player_game":(str(selected["event_id"]), str(selected["player_id"])), "event":str(selected["event_id"]),
                      "absence_shadow":shadow,
+                     "workload_mix":signals.get("nba_workload_mix_v1"),
+                     "baseline_v23":signals.get("nba_baseline_v23"),
                      "prob":prob, "actual":outcome, "brier":(prob - outcome) ** 2,
                      "status":status, "line_type":line_type, "source":str(selected.get("source") or "Unknown"),
                      "return_context":str(health.get("return_label") or "Return context unavailable"),
@@ -12717,6 +12815,16 @@ def _learning_nba_validation_report(audit: dict) -> tuple:
     rows = audit["rows"]
     overall = _learning_nba_validation_summary(rows, "All source-verified outcomes")
     table = [overall] if overall else []
+    paired_live = [r for r in rows if type(r.get("baseline_v23")) in (int,float) and 0 <= r["baseline_v23"] <= 1]
+    if paired_live:
+        previous = [dict(r,prob=r["baseline_v23"],brier=(r["baseline_v23"]-r["actual"])**2) for r in paired_live]
+        table.extend([_learning_nba_validation_summary(paired_live,"Matched: v2.4 live"),
+                      _learning_nba_validation_summary(previous,"Matched: v2.3 baseline")])
+    matched = [r for r in rows if type(r.get("workload_mix")) in (int,float) and 0 <= r["workload_mix"] <= 1]
+    if matched:
+        test = [dict(r,prob=r["workload_mix"],brier=(r["workload_mix"]-r["actual"])**2) for r in matched]
+        table.extend([_learning_nba_validation_summary(matched,"Workload + scoring mix: live"),
+                      _learning_nba_validation_summary(test,"Workload + scoring mix: test only")])
     paired = [r for r in rows if type(r.get("absence_shadow")) in (int,float) and 0 <= r["absence_shadow"] <= 1]
     if paired:
         trial = [dict(r,prob=r["absence_shadow"],brier=(r["absence_shadow"]-r["actual"])**2) for r in paired]
