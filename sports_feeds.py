@@ -298,14 +298,31 @@ def daily_lineups(day):
         return result
 
 
-def _dunk_slate(day, token):
+_DUNK_OK = "DunkAPI HTTP 200: no matching confirmed lineup"
+
+
+def _dunk_slate(day, token, seconds_to_tip=None):
     # Per-process budget: at most eight full-slate lookups per Eastern game day.
     with _dunk_lock:
         used, expires, result = _dunk_cache.get(day, (0, 0, None))
-        if time.monotonic() < expires:
+        # Share one dated slate. A new checkpoint can refresh a successful
+        # response, but never bypass provider failure backoff.
+        stage = None
+        if seconds_to_tip is not None:
+            stage = next((m for m in (10, 30, 90, 360) if seconds_to_tip <= m*60), None)
+            if stage is None:
+                return [], "DunkAPI preliminary check opens 6 hours before tip"
+        remaining = expires - time.monotonic()
+        if remaining > 0 and (stage is None or not result or
+                              result[1] != _DUNK_OK or
+                              600 - remaining <= stage*60 - seconds_to_tip + 1):
             return result
         if used >= 8:
             return [], "DunkAPI daily lookup budget reached"
+        if stage and used >= {360:2, 90:4, 30:6, 10:8}[stage]:
+            if remaining > 0:
+                return result
+            return [], "DunkAPI lookups reserved for closer to tip"
         ttl = 600
         try:
             response = requests.post("https://mcp.dunkapi.com/v1/get_starting_lineups",
@@ -318,7 +335,7 @@ def _dunk_slate(day, token):
                 slate = response.json()["data"]
                 if slate["date"] != day or not isinstance(slate["games"], list):
                     raise ValueError("Invalid dated slate")
-                result = slate["games"], "DunkAPI HTTP 200: no matching confirmed lineup"
+                result = slate["games"], _DUNK_OK
         except (requests.RequestException, ValueError, KeyError, TypeError):
             result = [], "DunkAPI lineup response unavailable or invalid"
         _dunk_cache.clear()
@@ -328,7 +345,7 @@ def _dunk_slate(day, token):
 
 def _dunk_game_lineup(player, game, tip, now, token):
     day = tip.date().isoformat()
-    rows, note = _dunk_slate(day, token)
+    rows, note = _dunk_slate(day, token, (tip-now).total_seconds())
     codes = {"GS":"GSW", "PHO":"PHX", "SA":"SAS", "NY":"NYK", "NO":"NOP",
              "UTAH":"UTA", "WSH":"WAS"}
     def code(value):
@@ -394,8 +411,8 @@ def tank_game_lineup(player, game):
         token = os.getenv("DUNKAPI_API_KEY","").strip()
         if not token:
             return None, reason + "; DunkAPI fallback not configured"
-        if (tip-now).total_seconds() > 90*60:
-            return None, reason + "; DunkAPI check opens 90 minutes before tip"
+        if (tip-now).total_seconds() > 360*60:
+            return None, reason + "; DunkAPI preliminary check opens 6 hours before tip"
         return _dunk_game_lineup(player, game, tip, now, token)
     if not games:
         return fallback(note)
