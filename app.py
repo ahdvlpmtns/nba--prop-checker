@@ -3981,13 +3981,13 @@ div[data-testid="stHorizontalBlock"]:has(.stat-card) > div[data-testid="stColumn
 
 /* PropIQ Workspace: shared theme and responsive app shell. */
 :root {
-  --bg:#101113; --bg2:#191b1f; --bg3:#24272c; --bg4:#30343a;
-  --surface:#191b1f; --surface2:#24272c; --surface-0:#101113;
-  --surface-1:#191b1f; --surface-2:#24272c; --surface-3:#30343a;
-  --text:#f4f5f7; --text2:#bec2ca; --text3:#9299a6;
-  --accent:#8bc1ff; --accent2:#65a8f5; --accent3:#bbdaff; --football:#73d5bc;
-  --green:#8bc1ff; --yellow:#edaba7; --red:#edaba7; --orange:#edaba7;
-  --border:#2c3036; --border2:#4a515d; --line-soft:#2c3036; --line-strong:#4a515d;
+  --bg:#0b0d10; --bg2:#161a20; --bg3:#20262e; --bg4:#303942;
+  --surface:var(--bg2); --surface2:var(--bg3); --surface-0:var(--bg);
+  --surface-1:var(--bg2); --surface-2:var(--bg3); --surface-3:var(--bg4);
+  --text:#f6f8fa; --text2:#cad2dc; --text3:#9ba9b9;
+  --accent:#67eed1; --accent2:#44d9bc; --accent3:#adf8e9; --football:#a6bfff;
+  --green:#67eed1; --yellow:#ffac91; --red:#ff919b; --orange:#ffac91;
+  --border:#293038; --border2:#424e5d; --line-soft:var(--border); --line-strong:var(--border2);
   --accent-glow:transparent; --r-xs:4px; --r-sm:6px; --r-md:8px; --r-lg:8px; --r-xl:8px;
   --font-display:'Plus Jakarta Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; --font-body:'DM Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
   --font-mono:'IBM Plex Mono',monospace; --shadow-sm:none; --shadow-md:0 8px 24px #0003;
@@ -4296,7 +4296,7 @@ div[class*="st-key-scan_candidate_"] .unified-decision-card {border:0 !important
 .st-key-hub_workspace .st-key-hub_actions button[kind="primary"] {background:var(--accent) !important;border-color:var(--accent) !important;}
 .st-key-hub_workspace .st-key-hub_actions button[kind="primary"] p {color:#132236 !important;font-weight:700 !important;}
 .st-key-hub_actions [data-testid="stHorizontalBlock"] {gap:12px !important;}
-.st-key-home_football_shortcuts [data-testid="stHorizontalBlock"] {display:grid !important;grid-template-columns:1fr 1fr;gap:12px !important;}
+.st-key-home_football_shortcuts [data-testid="stHorizontalBlock"] {display:grid !important;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px !important;}
 .st-key-home_football_shortcuts [data-testid="stColumn"] {width:100% !important;min-width:0 !important;}
 .st-key-hub_workspace .st-key-home_football_shortcuts button {background:transparent !important;border-color:transparent !important;min-height:40px !important;justify-content:flex-start !important;padding:6px 0 !important;}
 .st-key-home_football_shortcuts button p,.st-key-home_football_shortcuts [data-testid="stIconMaterial"] {color:var(--football) !important;}
@@ -4446,6 +4446,43 @@ div[class*="st-key-research_inspector_"] [data-testid="stExpander"] {border-left
   div[class*="st-key-research_inspector_"] .candidate-player>strong {font-size:28px;}
 }
 
+.st-key-court_desk {
+  background:var(--court-art) right center / auto 100% no-repeat #11191c;
+  padding:34px 32px !important; border-block:1px solid #314043;
+}
+.court-title span {font:600 15px var(--font-body);color:#b4ccca}
+.court-title h1 {font:800 48px/1.15 var(--font-display)!important;color:white!important;padding:6px 0 16px!important;margin:0}
+.court-title em {font-style:normal;color:var(--accent)}
+.st-key-court_desk .st-key-hub_actions {max-width:420px}
+.st-key-hub_actions [data-testid="stHorizontalBlock"] {display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))}
+.st-key-hub_actions [data-testid="stColumn"] {width:100%!important;min-width:0!important}
+.st-key-hub_workspace .st-key-hub_actions button[kind="primary"] [data-testid="stIconMaterial"] {color:#132236!important}
+.st-key-hub_workspace .st-key-home_football_shortcuts button {justify-content:center!important;background:var(--bg2)!important;padding:6px!important}
+.desk-stats {display:grid;grid-template-columns:2fr repeat(4,1fr);align-items:center;gap:12px;color:var(--text2);font-size:14px;padding:14px 0;border-bottom:1px solid var(--border)}
+.desk-stats b {display:block;color:var(--text);font:700 26px var(--font-display)}
+.desk-stats div:nth-child(3) b {color:var(--accent)}
+.desk-stats div:nth-child(4) b {color:var(--yellow)}
+.st-key-brand_home button p:before {content:"";display:inline-block;width:8px;height:21px;background:var(--accent);box-shadow:10px -6px var(--accent);transform:skew(-16deg);margin:0 18px 0 5px}
+.st-key-workspace_navigation button[kind="primary"] {background:#67eed114!important}
+.st-key-workspace_navigation button:hover,div[class*="st-key-research_board_row_"]:hover {background:#ffffff09!important}
+div[class*="st-key-research_board_row_"]:has(button[kind="primary"]) {background:#67eed10c}
+.workspace-heading,.workspace-page-head {border-left:3px solid var(--accent);padding-left:16px!important}
+.research-row-score strong,.desk-stats b {font-variant-numeric:tabular-nums}
+[data-testid="stExpander"] summary {background:var(--bg2)!important;color:var(--text)!important}
+@media(max-width:768px) {
+  .st-key-court_desk {padding:22px 12px 14px!important;background-size:auto 78%;background-position:right top}
+  .court-title h1 {font-size:30px!important;padding:8px 0 22px!important}
+  .court-title span {font-size:13px}
+  .desk-stats {grid-template-columns:repeat(4,1fr);font-size:13px}
+  .desk-stats span {grid-column:1/-1}
+  .desk-stats br {display:none}
+  .st-key-hub_workspace .st-key-home_football_shortcuts [data-testid="stButton"] button {min-height:56px!important;gap:0!important;padding:3px!important}
+  .st-key-home_football_shortcuts button p {font-size:13px!important;line-height:1.25!important}
+  .st-key-home_football_shortcuts [data-testid="stIconMaterial"] {display:none!important}
+  .st-key-hub_actions [data-testid="stHorizontalBlock"] {gap:6px!important}
+  .st-key-hub_workspace .st-key-hub_actions button {padding:4px!important}
+  .st-key-brand_home button p {font-size:21px!important}
+}
 @media(prefers-reduced-motion:reduce) {* {animation:none !important;scroll-behavior:auto !important;transition:none !important;}}
 @media(max-width:360px) {
   .st-key-nbap_market_controls [data-testid="stNumberInput"] button {width:32px !important;min-width:32px !important;padding:0 !important;}
@@ -9780,15 +9817,16 @@ def render_nbap_analyzer():
         with st.spinner("Loading NBA games and current rosters..."):
             directory = nbap_active_directory(_cache_date())
     except Exception as err:
-        st.error(f"NBA roster/schedule coverage unavailable: {err}")
+        st.error("NBA rosters or games couldn’t be verified. Retry the lookup to continue.")
         report = nbap_preflight_debug(err, _cache_date())
-        st.code(report, language=None)
-        st.download_button("Download NBA loading report", report, "nba-loading-debug.txt", key="nbap_roster_report")
+        with st.expander("NBA loading report"):
+            st.code(report, language=None)
+            st.download_button("Download NBA loading report", report, "nba-loading-debug.txt", key="nbap_roster_report")
         failed = [r["team_id"] for r in getattr(err, "roster_audit", []) if r.get("error")]
         st.button("Retry roster lookup", key="nbap_retry_rosters", on_click=nbap_retry_rosters, args=(_cache_date(), failed))
         return
     if directory.get("provider") in ("NBA.com", "Tank01"):
-        st.warning(directory["warnings"][0])
+        st.caption("Limited history · Unconfirmed participation caps ratings at WATCH.")
     if directory["warnings"]:
         with st.expander("Data coverage"):
             st.code("\n".join(directory["warnings"]), language=None)
@@ -10077,8 +10115,9 @@ def render_nbap_scanner():
     failure = st.session_state.get("nbap_scan_error")
     if failure:
         label = "Live data unavailable" if failure["stage"] in ("Schedule and rosters", "PrizePicks quotes") else "NBA scan stopped"
-        st.error(f"{label} ({failure['stage']}): {failure['message']}")
-        with st.expander("Scanner loading debugger - copy report", expanded=True):
+        stale = " Showing the previous scan." if st.session_state.get("nbap_scan") else ""
+        st.error(f"{label} · {failure['stage']}.{stale}")
+        with st.expander("Scanner loading debugger - copy report"):
             st.code(failure["report"], language=None)
             st.download_button("Download scanner loading report", failure["report"], "nba-scanner-loading-debug.txt", key="nbap_scan_error_report")
         if failure["stage"] == "Schedule and rosters":
@@ -10088,7 +10127,7 @@ def render_nbap_scanner():
         show_status("Scan unavailable" if failure else "No scan yet")
         return
     if scan.get("source_notice"):
-        st.warning(scan["source_notice"])
+        st.caption("Limited history · Unconfirmed participation caps ratings at WATCH.")
     scan_at = pd.to_datetime(scan.get("generated"), utc=True, errors="coerce")
     scan_stamp = scan_at.tz_convert("America/New_York").strftime("%b %d, %I:%M %p ET") if pd.notna(scan_at) else ""
     show_status(f"Last scan: {scan_stamp}" if scan_stamp else "Scan complete", "complete")
@@ -10499,9 +10538,32 @@ def hub_news_html(articles, featured=False):
         media = f"<div class='desk-story-media'>{photo}</div>" if photo else ""
         lead = featured and index == 0
         stories.append(f"<article class='desk-story {'is-lead' if lead else ''}'><a href='{esc(article['url'])}' target='_blank' rel='noopener noreferrer'>"
-                       f"{media}<div class='desk-story-copy'><span>ESPN · {esc(hub_timestamp(article['published']))}</span>"
+                       f"{media}<div class='desk-story-copy'><span>{esc(hub_timestamp(article['published']))}</span>"
                        f"<h3>{esc(article['title'])}</h3></div></a></article>")
     return "<div class='desk-stories'>" + "".join(stories) + "</div>"
+
+
+@st.cache_data(show_spinner=False)
+def hub_court_art():
+    """Local textured basketball crop, independent of the news CDN."""
+    import base64
+    import io
+    import numpy as np
+    from PIL import Image
+    y, x = np.mgrid[:360,:680].astype("float32")
+    x, y = (x-520)/284, (y-250)/284
+    z = np.sqrt(np.maximum(0,1-x*x-y*y))
+    u,v = .84*x+.543*y, .84*y-.543*x
+    seam = np.minimum.reduce([abs(u+.21*z), abs(v-.12*z), abs(abs(v-.12*z)-.64+.44*u*u)])
+    grain = np.random.default_rng(7).normal(0,.06,z.shape)
+    light = np.clip(.2-.42*x-.76*y+.26*z+grain,0,1.2)
+    light *= np.clip((seam-.011)*120,.06,1)
+    color = light[:,:,None]*[217,81,39] + (1-z[:,:,None])**5*[42,109,108]
+    alpha = ((z>0)*np.clip((x+1)*1.3,0,1))[:,:,None]
+    rgb = np.clip([17,25,28]*(1-alpha)+color*alpha,0,255).astype("uint8")
+    out = io.BytesIO()
+    Image.fromarray(rgb).save(out,format="JPEG",quality=86)
+    return base64.b64encode(out.getvalue()).decode("ascii")
 
 
 def render_sports_hub():
@@ -10512,17 +10574,28 @@ def render_sports_hub():
         sport = "nba"
     st.session_state.hub_sport = sport
     today = pd.Timestamp.now(tz="America/New_York").normalize()
-    st.markdown(f"<div class='desk-masthead'><div><span class='desk-eyebrow'>THE DAILY DESK</span><h1>Basketball &amp; football</h1></div>"
-                f"<span class='desk-date'>{today.strftime('%A, %B %d')}<small>All game times Eastern</small></span></div>", unsafe_allow_html=True)
-    st.markdown("<div class='desk-section-title'><h2>NBA workspace</h2><span>Full-game points</span></div>", unsafe_allow_html=True)
-    with st.container(key="hub_actions"):
-        left, right = st.columns([1, 1])
-        left.button("NBA Edge", icon=":material/bolt:", type="primary", use_container_width=True, key="hub_edge", help="Open the NBA Edge scanner", on_click=hub_open_workspace, args=("nba", "edge"))
-        right.button("Analyze player", icon=":material/person_search:", use_container_width=True, key="hub_analyze", on_click=hub_open_workspace, args=("nba", "analyze"))
+    scan = st.session_state.get("nbap_scan") or {}
+    saved = len(st.session_state.get("parlay_legs") or [])
+    with st.container(key="court_desk"):
+        st.markdown(f"<style>.st-key-court_desk{{--court-art:url(data:image/jpeg;base64,{hub_court_art()})}}</style>"
+                    f"<div class='court-title'><span>{today.strftime('%A, %B %d')}</span>"
+                    "<h1>NBA <em>Central</em></h1></div>", unsafe_allow_html=True)
+        with st.container(key="hub_actions"):
+            left, right = st.columns([1, 1])
+            left.button("NBA Edge", icon=":material/bolt:", type="primary", use_container_width=True, key="hub_edge", help="Open the NBA Edge scanner", on_click=hub_open_workspace, args=("nba", "edge"))
+            right.button("Analyze player", icon=":material/person_search:", use_container_width=True, key="hub_analyze", on_click=hub_open_workspace, args=("nba", "analyze"))
+    if scan.get("generated"):
+        rows = scan.get("results", [])
+        metrics = [("Evaluated", len(rows)), ("Play", sum(r["action"] == "PLAY" for r in rows)),
+                   ("Watch", sum(r["action"] == "WATCH" for r in rows)), ("Saved", saved)]
+        counts = "".join(f"<div><b>{n}</b>{label}</div>" for label,n in metrics)
+        st.markdown(f"<div class='desk-stats'><span>Last NBA scan<br>{esc(hub_timestamp(scan['generated']))}</span>{counts}</div>", unsafe_allow_html=True)
     with st.container(key="home_football_shortcuts"):
-        a, b = st.columns(2)
-        a.button("NFL workspace", icon=":material/sports_football:", key="hub_nfl_analyze", use_container_width=True, on_click=hub_open_workspace, args=("nfl", "analyze"))
+        a, edge, b = st.columns(3)
+        a.button("NFL analysis", icon=":material/sports_football:", key="hub_nfl_analyze", use_container_width=True, on_click=hub_open_workspace, args=("nfl", "analyze"))
+        edge.button("NFL Edge", icon=":material/bolt:", key="hub_nfl_edge", use_container_width=True, on_click=hub_open_workspace, args=("nfl", "edge"))
         b.button("College QBs", icon=":material/school:", key="hub_cfb_analyze", use_container_width=True, on_click=hub_open_workspace, args=("cfb", "analyze"))
+    st.markdown("<div class='desk-section-title'><h2>Game day</h2><span>Eastern time</span></div>", unsafe_allow_html=True)
     with st.container(key="hub_schedule_controls"):
         league_col, day_col, refresh_col = st.columns([2, 2, .5])
         with league_col:
@@ -10543,39 +10616,24 @@ def render_sports_hub():
         st.markdown(hub_games_html(feed["games"]), unsafe_allow_html=True)
         hub_wire_scoreboard()
     elif (feed.get("sources") or {}).get("scoreboard", {}).get("state") == "fresh" or (not feed.get("sources") and not any("schedule" in error.lower() for error in feed["errors"])):
-        st.info(f"No {sport.upper()} games scheduled for {chosen.lower()} in the ESPN feed.")
-    st.caption(f"{sport.upper()} / {hub_feed_label(feed, 'scoreboard')}")
-    errors = [f"{key.upper()}: {error}" for key, data in {**feeds, sport:feed}.items() for error in data["errors"]]
-    if errors:
-        st.warning("Some ESPN scores or headlines could not be refreshed. Any cached content is labeled. Research workspaces remain available.")
-        with st.expander("Home feed diagnostics - copy report"):
-            report = hub_debug({**feeds, sport: feed}, day)
-            st.code(report, language=None)
-            st.download_button("Download Home feed report", report, "propiq-home-feeds.txt", key="hub_feed_report")
-
-    with st.container(key="home_news_columns"):
-        basketball, football = st.columns([1.8, 1], gap="large")
-        with basketball:
-            st.markdown("<div class='desk-section-title'><h2>Around the NBA</h2><span>Latest from ESPN</span></div>", unsafe_allow_html=True)
-            st.caption(hub_feed_label(feeds["nba"], "news"))
-            if feeds["nba"]["news"]:
-                st.markdown(hub_news_html(feeds["nba"]["news"][:4], featured=True), unsafe_allow_html=True)
-            else:
-                st.info("NBA headlines are unavailable. The NBA analyzer and scanner are still accessible above.")
-        with football:
-            st.markdown("<div class='desk-section-title football-title'><h2>Football desk</h2><span>NFL + College</span></div>", unsafe_allow_html=True)
-            st.caption(hub_feed_label(feeds["nfl"], "news"))
-            with st.container(key="home_football_actions"):
-                st.button("NFL Edge", icon=":material/bolt:", key="hub_nfl_edge", use_container_width=True, on_click=hub_open_workspace, args=("nfl", "edge"))
-            if feeds["nfl"]["news"]:
-                st.markdown(hub_news_html(feeds["nfl"]["news"][:3]), unsafe_allow_html=True)
-            else:
-                st.info("NFL headlines are unavailable from ESPN right now.")
+        st.caption(f"No {sport.upper()} games scheduled for {chosen.lower()}.")
+    else:
+        st.caption(f"{sport.upper()} schedule pending · Refresh to check again.")
+    errors = [error for data in {**feeds, sport:feed}.values() for error in data["errors"]]
+    desks = [(key, label) for key, label in (("nba", "Around the NBA"), ("nfl", "NFL headlines")) if feeds[key]["news"]]
+    if desks:
+        with st.container(key="home_news_columns"):
+            slots = st.columns([1.6, 1], gap="large") if len(desks) == 2 else [st.container()]
+            for slot, (key, label) in zip(slots, desks):
+                with slot:
+                    stale = feeds[key].get("sources", {}).get("news", {}).get("state") == "stale"
+                    st.markdown(f"<div class='desk-section-title'><h2>{label}</h2><span>{'Cached' if stale else ''}</span></div>", unsafe_allow_html=True)
+                    st.markdown(hub_news_html(feeds[key]["news"][:4], featured=key=="nba"), unsafe_allow_html=True)
 
     picks = [p for p in st.session_state.get("parlay_legs", []) if str(p.get("sport", "")).lower() in ("nba", "nfl", "cfb")]
-    st.markdown(f"<div class='desk-section-title'><h2>NBA + football picks</h2><span>{len(picks)} saved · Not refreshed</span></div>", unsafe_allow_html=True)
+    st.markdown(f"<div class='desk-section-title'><h2>Saved picks</h2><span>{len(picks)} saved{' · Snapshot' if picks else ''}</span></div>", unsafe_allow_html=True)
     if not picks:
-        st.markdown("<p class='hub-muted'>No basketball or football picks saved yet.</p>", unsafe_allow_html=True)
+        st.markdown("<p class='hub-muted'>No saved basketball or football picks yet.</p>", unsafe_allow_html=True)
     else:
         for i, pick in enumerate(picks[:6]):
             with st.container(key=f"hub_pick_{i}"):
@@ -10591,7 +10649,11 @@ def render_sports_hub():
         elif not errors:
             st.caption("No saved-player mentions in the latest headlines. This does not confirm availability.")
     st.button("Open pick list", key="hub_picks", icon=":material/bookmarks:", on_click=navigate_to_view, args=("picks",))
-    st.caption("News and schedules are informational. No model probabilities or picks are changed by this feed.")
+    if errors:
+        with st.expander("Home feed diagnostics - copy report"):
+            report = hub_debug({**feeds, sport: feed}, day)
+            st.code(report, language=None)
+            st.download_button("Download Home feed report", report, "propiq-home-feeds.txt", key="hub_feed_report")
 
 
 # Session state
