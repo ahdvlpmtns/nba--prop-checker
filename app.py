@@ -8613,6 +8613,37 @@ def nbap_finish_tank_league(bundle, league):
     bundle["sources"]["league"].update(nbap_source_status("league",league))
 
 
+def nbap_absence_split(player, game, rows, cutoff):
+    """Compare appearances, not inferred on-court minutes. Never stack absences."""
+    if game.get("provider") != "Tank01":
+        return None
+    boxes = {}
+    for r in rows:
+        if (r["season"] == game["season"] and r["team_id"] == game["team_id"]
+                and r["phase"] == 2 and r["date"] < cutoff):
+            boxes.setdefault(r["event_id"], {})[r["player_id"]] = r
+    pid = player["espn_id"]
+    boxes = [b for b in boxes.values() if pid in b and 220 <= sum(r["MIN"] for r in b.values()) <= 365]
+    candidates = []
+    for tid,name in game.get("out_teammates",{}).items():
+        shared = [b for b in boxes if tid in b]
+        if tid == pid or len(shared)<3:
+            continue
+        volume = sum(b[tid]["FGA"] for b in shared)/len(shared)
+        if volume >= 10:
+            candidates.append((volume,tid,name))
+    if not candidates:
+        return None
+    _,tid,name = max(candidates)
+    def split(present):
+        games = [b[pid] for b in boxes if (tid in b)==present]
+        if not games:
+            return {"n":0}
+        means = {k:sum(r[k] for r in games)/len(games) for k in ("MIN","FGA","PTS")}
+        return dict(means,n=len(games),ppm=means["PTS"]/means["MIN"])
+    return {"name":name,"with":split(True),"without":split(False)}
+
+
 def nbap_snapshot_from_sources(player, game, bundle):
     loaded = bundle["loaded"]
     warnings = [f"{key}: {row.get('error_detail', row['error'])}" for key, row in bundle["sources"].items() if row.get("error")]
@@ -8627,6 +8658,7 @@ def nbap_snapshot_from_sources(player, game, bundle):
     source_audit["league_reference"] = {k:loaded.get("league", {})[k] for k in ("method", "usable", "verified", "teams", "team_games", "checked_at", "primary_errors", "backup_errors") if k in loaded.get("league", {})}
     return {"version": NBA_POINTS_MODEL_VERSION, "captured_at": pd.Timestamp.now(tz="UTC").isoformat(), "player": player, "game": game,
             "logs": logs, "role_rows": role_rows,
+            "absence_split":nbap_absence_split(player,game,own.get("players",[]),min(cutoff,pd.Timestamp.now(tz="UTC"))),
             "health_games": [{k:r[k] for k in ("event_id", "date", "season", "phase", "team_id") if k in r} for r in own.get("teams", []) if r["date"] < cutoff],
             "availability": loaded.get("availability", {"status": "Unknown", "verified": False, "note": "Feed unavailable"}),
             "matchup": nbap_matchup(own, opp, game["season"], cutoff, loaded.get("league")), "warnings": warnings, "source_audit":source_audit}
@@ -9076,6 +9108,26 @@ def nbap_model(snapshot, market, line, side, line_type="Manual line - verify mar
             "historical_minutes_anchor": inputs["baseline_minutes"], "role_weight": inputs["role_weight"],
             "sample_credit": inputs["sample_credit"], "latest_game_weight": float(weights[0])}
     result["health_context"] = dict(health)
+    split = snapshot.get("absence_split")
+    if split and include_sensitivity:
+        a,b = split["with"],split["without"]
+        def describe(group):
+            return (f"{group['n']} games: {group['MIN']:.1f} min, {group['FGA']:.1f} FGA, "
+                    f"{group['PTS']:.1f} pts, {group['ppm']:.2f} pts/min") if group["n"] else "No games"
+        note = f"{split['name']} listed out by Tank01 (game status unverified). With: {describe(a)}. Without: {describe(b)}."
+        if min(a["n"],b["n"]) >= 3 and min(a["MIN"],b["MIN"]) >= 12 and abs(a["MIN"]-b["MIN"]) <= 6:
+            # Only test the opportunity difference not already represented in the pooled sample.
+            delta = (b["FGA"]/b["MIN"]-a["FGA"]/a["MIN"])*projected_minutes
+            change = max(-1.5,min(1.5,delta*a["n"]/(a["n"]+b["n"])*b["n"]/(b["n"]+6)))
+            trial = max(0,projection+change)
+            dist = nbap_points_distribution(trial,sigma,line)
+            if dist["push"] < 1:
+                result["absence_shadow"] = dist[side.lower()]/(1-dist["push"])
+                note += f" Test projection: {trial:.1f} points."
+        else:
+            note += " Too few comparable games for a test projection."
+        result["absence_note"] = note + " No live score change."
+        trace.append(dict(signal="Teammate absence test",value=split["name"],effect=result["absence_note"]))
     result["minutes_sensitivity"] = nbap_minutes_sensitivity(result)
     result["entry_blockers"] = entry_blockers
     result["evidence_warning_penalty"] = inputs["warning_penalty"]
@@ -9391,6 +9443,7 @@ def nbap_prediction_result(result):
             "sample_credit": result.get("sample_credit"), "latest_game_weight": result.get("latest_game_weight"),
             "latest_game_sensitivity": result.get("latest_game_sensitivity"),
             "nba_health_context":result.get("health_context"), "nba_availability_report":replay["snapshot"]["availability"],
+            "nba_absence_shadow_v1":result.get("absence_shadow"),
             "nba_minutes_sensitivity":result.get("minutes_sensitivity"),
             "nba_uncertainty_audit":result.get("uncertainty_audit"), "nba_source_audit":result["snapshot"].get("source_audit", {}),
             "evidence_warning_penalty":result.get("evidence_warning_penalty"),
@@ -9530,6 +9583,8 @@ def nbap_render_result(result, key):
     st.caption(f"80% model outcome range: {brief['interval']} points · Coverage not yet validated. Positive cushion favors the selected side; it is not a payout edge.")
     st.caption(f"Minutes basis: {result['role_source']} · {result['current_games']} current-team regular appearances. Analysis snapshot: {hub_timestamp(result['snapshot_at'])}.")
     st.caption("NBA model calibration pending · Entry Score is a decision index, not a win probability.")
+    if result.get("absence_note"):
+        st.caption(result["absence_note"])
     left, right = st.columns(2)
     left.button("Save candidate & track" if brief["entry_eligibility"] != "ELIGIBLE" else "Add & Track", icon=":material/bookmark_add:", key=f"{key}_save", on_click=nbap_save_pick, args=(result,), use_container_width=True,
                 disabled=any("Availability:" in g or "workload unverified" in g for g in result["gates"]))
@@ -11286,7 +11341,7 @@ def build_model_prediction_rows(results: list, scan_id: str,
             "sample_credit", "latest_game_weight", "latest_game_sensitivity",
             "nba_replay_input",
             "nba_uncertainty_audit", "nba_source_audit", "evidence_warning_penalty",
-            "nba_health_context", "nba_availability_report", "nba_minutes_sensitivity",
+            "nba_health_context", "nba_availability_report", "nba_minutes_sensitivity", "nba_absence_shadow_v1",
             "entry_blockers",
             "nfl_game_snapshot", "nfl_game_price",
             "nba_game_snapshot", "nba_game_price",
@@ -12629,7 +12684,9 @@ def _learning_nba_validation(predictions: list, version: str, source: str = "All
         prob = min(1., float(selected["probability"]) / 100 / (1 - float(signals.get("push_probability", 0))))
         outcome = float(final["result"] == "Hit")
         dimensions = _learning_decision_dimensions(selected)
+        shadow = signals.get("nba_absence_shadow_v1")
         rows.append({"player_game":(str(selected["event_id"]), str(selected["player_id"])), "event":str(selected["event_id"]),
+                     "absence_shadow":shadow,
                      "prob":prob, "actual":outcome, "brier":(prob - outcome) ** 2,
                      "status":status, "line_type":line_type, "source":str(selected.get("source") or "Unknown"),
                      "return_context":str(health.get("return_label") or "Return context unavailable"),
@@ -12660,6 +12717,11 @@ def _learning_nba_validation_report(audit: dict) -> tuple:
     rows = audit["rows"]
     overall = _learning_nba_validation_summary(rows, "All source-verified outcomes")
     table = [overall] if overall else []
+    paired = [r for r in rows if type(r.get("absence_shadow")) in (int,float) and 0 <= r["absence_shadow"] <= 1]
+    if paired:
+        trial = [dict(r,prob=r["absence_shadow"],brier=(r["absence_shadow"]-r["actual"])**2) for r in paired]
+        table.extend([_learning_nba_validation_summary(paired,"Teammate absence: live model"),
+                      _learning_nba_validation_summary(trial,"Teammate absence: test only")])
     for field, prefix in (("line_type", "Line"), ("source", "Source"), ("status", "Pregame status"),
                           ("restriction", "Minutes"), ("return_context", "Return evidence"),
                           ("assessment", "Model read"), ("eligibility", "Entry gate")):
