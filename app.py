@@ -4615,6 +4615,10 @@ def research_board_item(row, sport, score=None, action=None):
         availability = row.get("snapshot", {}).get("availability", {})
         health = row.get("health_context", {})
         health_label = "Health: " + str(availability.get("status", "Unknown"))
+        if availability.get("status") == "Unknown" and availability.get("raw_status") == "Unlisted":
+            health_label = "Unlisted · participation pending"
+        if display_action == "WATCH" and row.get("base_score", 0) > row.get("score", 0):
+            health_label += f" · Before cap: {row['base_score']}"
         if availability.get("injury"):
             health_label += " · " + str(availability["injury"])
         if health.get("restriction"):
@@ -9099,15 +9103,27 @@ def nbap_model(snapshot, market, line, side, line_type="Manual line - verify mar
     score = int(round(.7 * probability * 100 + .3 * confidence))
     model_action = "PLAY" if probability >= .70 and confidence >= 75 and score >= 80 else "WATCH" if probability >= .55 and confidence >= 50 and score >= 65 else "PASS"
     uncertain, unavailable, status = (inputs[k] for k in ("uncertain", "unavailable", "status"))
-    if uncertain or inputs["current_games"] < 5 or inputs["role_points"] < 12 or health["return_watch"]:
-        gates.append("Action ceiling WATCH: current regular-season role or availability not established")
+    pending = []
+    if uncertain:
+        availability = snapshot.get("availability") or {}
+        pending.append("Unlisted · participation pending" if status.lower() == "unknown" and
+                       availability.get("raw_status") == "Unlisted" else f"Participation unresolved: {status}")
+    if inputs["current_games"] < 5 or inputs["role_points"] < 12:
+        pending.append("Current regular-season role not established")
+    if health["return_watch"]:
+        pending.append("Return workload unconfirmed")
+    if pending or health["restriction"]:
+        if pending:
+            gates.append("Action ceiling WATCH: " + "; ".join(pending))
         if model_action == "PLAY":
             model_action = "WATCH"
     if unavailable or any(v in gates for v in ("Active roster unverified", "New-team workload unverified", "No recent current-role evidence", "Very limited projected workload")):
         model_action = "PASS"
     if health["restriction"]:
         gates.append("Reported minutes restriction: workload requires confirmation")
-    entry_blockers = ([f"Participation unresolved: {status}"] if uncertain or unavailable else [])
+    entry_blockers = pending.copy()
+    if unavailable:
+        entry_blockers = [f"Availability: {status}"]
     if health["restriction"]:
         entry_blockers.append("Reported minutes restriction: workload confirmation required")
     if model_action == "PASS":
@@ -9667,6 +9683,9 @@ def nbap_render_result(result, key):
                           evidence_label="Evidence quality", line_type_label=f"{result['line_type']} · Calibration pending",
                           decision_context=brief if brief["entry_eligibility"] != "BLOCKED" else None)
     st.markdown(f"<div class='nba-brief-quote'>{html.escape(brief['quote_status'])} · Model {html.escape(result['model_action'])} · Entry {html.escape(brief['entry_eligibility'].lower())}<br>{html.escape(game['game_name'])} · {html.escape(hub_timestamp(game['kickoff']))}</div>", unsafe_allow_html=True)
+    if result["action"] == "WATCH" and result["base_score"] > result["score"]:
+        st.caption(f"Before cap: {result['base_score']}/100 · WATCH capped at {result['score']}. "
+                   + "; ".join(result["entry_blockers"] or result["gates"]))
     rows = lambda values: "".join(f"<p>{html.escape(value)}</p>" for value in values)
     st.markdown(f"<div class='nba-brief-columns'><section><h3>Supporting this direction</h3>{rows(brief['supports'])}</section><section><h3>Risks &amp; checks</h3>{rows(brief['risks'])}</section></div>", unsafe_allow_html=True)
     st.markdown(f"<div class='nba-brief-facts'><div><span>Projected points</span><strong>{result['projection']:.1f}</strong></div><div><span>Projected minutes</span><strong>{result['projected_minutes']:.1f}</strong></div><div><span>Selected-side cushion</span><strong>{brief['cushion']:+.1f} pts</strong></div></div>", unsafe_allow_html=True)
@@ -9953,7 +9972,10 @@ def nbap_sort_candidates(results, order="Score: high to low"):
         if order == "Entry-ready first":
             label = scanner_decision_dimensions(row)["entry_eligibility"]
             eligibility = {"ELIGIBLE":0, "AWAITING PAYOUT":1, "BLOCKED":2}.get(label, 3)
-        return (eligibility, -numeric(row, "score"), -numeric(row, "probability"), -numeric(row, "confidence"),
+        rank = numeric(row, "score")
+        if row.get("action") == "WATCH":
+            rank = max(rank, numeric(row, "base_score"))
+        return (eligibility, -numeric(row, "score"), -rank, -numeric(row, "probability"), -numeric(row, "confidence"),
                 str(row.get("player", "")).casefold(), str(row.get("projection_id", "")),
                 str(row.get("side", "")), numeric(row, "line"))
 
