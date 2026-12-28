@@ -4615,7 +4615,9 @@ def research_board_item(row, sport, score=None, action=None):
         availability = row.get("snapshot", {}).get("availability", {})
         health = row.get("health_context", {})
         health_label = "Health: " + str(availability.get("status", "Unknown"))
-        if availability.get("status") == "Unknown" and availability.get("raw_status") == "Unlisted":
+        if row.get("participation_label"):
+            health_label = row["participation_label"]
+        elif availability.get("status") == "Unknown" and availability.get("raw_status") == "Unlisted":
             health_label = "Unlisted · participation pending"
         if display_action == "WATCH" and row.get("base_score", 0) > row.get("score", 0):
             health_label += f" · Before cap: {row['base_score']}"
@@ -9104,10 +9106,28 @@ def nbap_model(snapshot, market, line, side, line_type="Manual line - verify mar
     model_action = "PLAY" if probability >= .70 and confidence >= 75 and score >= 80 else "WATCH" if probability >= .55 and confidence >= 50 and score >= 65 else "PASS"
     uncertain, unavailable, status = (inputs[k] for k in ("uncertain", "unavailable", "status"))
     pending = []
+    participation_label = ""
+    projected = False
     if uncertain:
         availability = snapshot.get("availability") or {}
-        pending.append("Unlisted · participation pending" if status.lower() == "unknown" and
-                       availability.get("raw_status") == "Unlisted" else f"Participation unresolved: {status}")
+        unlisted = status.lower() == "unknown" and availability.get("raw_status") == "Unlisted"
+        projected = (unlisted and inputs["current_games"] >= 5 and inputs["role_points"] >= 12
+                     and inputs["evidence_parts"]["Freshness"] == 10 and not health["return_watch"]
+                     and not health["restriction"] and not availability.get("injury")
+                     and not availability.get("detail") and not availability.get("warnings"))
+        if projected:
+            participation_label = "Projected to play · not confirmed"
+        elif unlisted:
+            participation_label = "Unlisted · participation pending"
+        else:
+            participation_label = f"Participation unresolved: {status}"
+        pending.append(participation_label)
+    elif status.lower() == "available" and snapshot["availability"].get("source") in ("NBA game lineup", "DunkAPI game lineup"):
+        participation_label = "Confirmed available · minutes not guaranteed"
+    if participation_label:
+        trace.append(dict(signal="Participation", value=participation_label,
+                          effect="Recent role only; no clearance or probability boost" if projected else
+                                 "Game-day status check; no probability boost"))
     if inputs["current_games"] < 5 or inputs["role_points"] < 12:
         pending.append("Current regular-season role not established")
     if health["return_watch"]:
@@ -9164,6 +9184,7 @@ def nbap_model(snapshot, market, line, side, line_type="Manual line - verify mar
         result["baseline_v23"] = baseline[side.lower()]/(1-baseline["push"])
     result["minutes_sensitivity"] = nbap_minutes_sensitivity(result)
     result["entry_blockers"] = entry_blockers
+    result["participation_label"] = participation_label
     result["evidence_warning_penalty"] = inputs["warning_penalty"]
     if include_sensitivity:
         result["latest_game_sensitivity"] = nbap_latest_game_sensitivity(result, prepared)
@@ -9458,7 +9479,7 @@ def nbap_health_html(result):
     def date(value):
         stamp = pd.to_datetime(value, utc=True, errors="coerce")
         return stamp.tz_convert("America/New_York").strftime("%b %d, %I:%M %p ET") if pd.notna(stamp) else "Time not supplied"
-    title = status + (" · Minutes restriction reported" if health.get("restriction") else "")
+    title = (result.get("participation_label") or status) + (" · Minutes restriction reported" if health.get("restriction") else "")
     body = [f"<strong>{escape(title)}</strong>"]
     if availability.get("injury"):
         body.append(f"<p>{escape(str(availability['injury']))}</p>")
@@ -9473,6 +9494,14 @@ def nbap_health_html(result):
         body.append(f"<p>{escape(str(warning))}</p>")
     if attention:
         body.append("<small>Participation or workload is not confirmed. Model chance assumes the projected minutes.</small>")
+        if availability.get("source") == "Tank01 roster" and not availability.get("verified"):
+            tip = pd.to_datetime(result["snapshot"]["game"].get("kickoff"), utc=True, errors="coerce")
+            checked = pd.to_datetime(result.get("snapshot_at"), utc=True, errors="coerce")
+            for minutes in (360, 90, 30, 10):
+                checkpoint = tip - pd.Timedelta(minutes=minutes)
+                if pd.notna(checked) and checkpoint > checked:
+                    body.append(f"<small>Next lineup check: rerun after {date(checkpoint)} · subject to feed availability.</small>")
+                    break
     return f"<section class='nba-health {'attention' if attention else ''}' aria-label='Player injury and availability'>{''.join(body)}</section>"
 
 
