@@ -151,7 +151,8 @@ def history(team_rows, player_rows, season, now):
                          date=date, season=season, phase=2, venue="away" if "@" in t["MATCHUP"] else "home")
             matches[gid, tid] = event
             teams[tid].append(dict(**event, pace=poss*240/t["MIN"], def_rating=100*other["PTS"]/poss,
-                                   points_allowed=other["PTS"], points=t["PTS"]))
+                                   points_allowed=other["PTS"], points=t["PTS"],
+                                   allowed_makes=[(other.get("FGM"), other.get("FG3M"), other.get("FTM"))]))
     seen = set()
     for row in player_rows:
         gid, tid = str(row["GAME_ID"]), team_id(row["TEAM_ID"])
@@ -728,7 +729,10 @@ def tank_history(identity, season, events):
             minutes = sum(p["MIN"] for p in own.values())
             if not 220 <= minutes <= 365:
                 raise ValueError("Incomplete minutes")
-            rows.append(dict(event, pace=poss*240/minutes, def_rating=100*teams[opp][0]/poss))
+            allowed = [(p.get("FGM"), p.get("FG3M"), p.get("FTM"))
+                       for p in logs.values() if p["team_id"] == "tank:"+opp]
+            rows.append(dict(event, pace=poss*240/minutes, def_rating=100*teams[opp][0]/poss,
+                             points_allowed=teams[opp][0], allowed_makes=allowed))
             # Both sides of one final contribute, even if only one team has props.
             _record_final(season,gid,event["date"],teams,logs)
             players.extend(dict(event, player_id=pid, **p) for pid,p in own.items())
