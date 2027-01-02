@@ -3981,11 +3981,11 @@ div[data-testid="stHorizontalBlock"]:has(.stat-card) > div[data-testid="stColumn
 
 /* PropIQ Workspace: shared theme and responsive app shell. */
 :root {
-  --bg:#0b0d10; --bg2:#161a20; --bg3:#20262e; --bg4:#303942;
+  --bg:#090f17; --bg2:#111e2b; --bg3:#1b2b3b; --bg4:#304357;
   --surface:var(--bg2); --surface2:var(--bg3); --surface-0:var(--bg);
   --surface-1:var(--bg2); --surface-2:var(--bg3); --surface-3:var(--bg4);
   --text:#f6f8fa; --text2:#cad2dc; --text3:#9ba9b9;
-  --accent:#67eed1; --accent2:#44d9bc; --accent3:#adf8e9; --football:#a6bfff;
+  --accent:#66f1cd; --accent2:#4ddac6; --accent3:#baffee; --football:#a6bfff;
   --green:#67eed1; --yellow:#ffac91; --red:#ff919b; --orange:#ffac91;
   --border:#293038; --border2:#424e5d; --line-soft:var(--border); --line-strong:var(--border2);
   --accent-glow:transparent; --r-xs:4px; --r-sm:6px; --r-md:8px; --r-lg:8px; --r-xl:8px;
@@ -4206,7 +4206,9 @@ div[class*="st-key-scan_candidate_"] .unified-decision-card {border:0 !important
 .mlb-analysis-summary-tags {display:flex !important;flex-wrap:wrap !important;gap:6px 14px !important;margin-top:0 !important;}
 .mlb-analysis-summary-tags b {background:none !important;border:0 !important;padding:0 !important;font:13px/1.6 var(--font-body) !important;color:var(--text2) !important;}
 [data-testid="stStatusWidget"], [data-testid="stStatus"] {font-size:14px;}
-.st-key-nbap_analyze_action {position:sticky !important;bottom:12px;z-index:30;background:var(--bg);padding:8px 0 !important;border-top:1px solid var(--border);}
+.st-key-nbap_analyze_action {position:static !important;width:100% !important;padding:4px 0 !important;scroll-margin-bottom:var(--safe-bottom);}
+.st-key-nbap_analyze_action [data-testid="stButton"] button {width:100%!important;min-height:52px!important;border-radius:8px!important;}
+.st-key-nbap_analyze_action button p {font-size:16px!important;font-weight:750!important}
 .st-key-mlb_analyze {position:sticky !important;bottom:12px;z-index:30;background:var(--bg);padding:8px 0 !important;}
 @media(hover:hover) {div[class*="st-key-scan_candidate_"]:hover {border-color:#79b8ff;}}
 .edge-player-v55 {font-size:18px !important;color:var(--text) !important;}
@@ -4224,7 +4226,7 @@ div[class*="st-key-scan_candidate_"] .unified-decision-card {border:0 !important
 }
 @media(max-width:768px) {
   [data-testid="stMain"] {height:calc(100dvh - var(--workspace-nav-inset)) !important;scroll-padding-bottom:16px;}
-  [data-testid="stMain"]:has(:is(.st-key-nbap_analyze_action,.st-key-mlb_analyze,[class*="st-key-analysis_dock_"])) {height:calc(100dvh - var(--workspace-nav-inset) - var(--analysis-dock-height)) !important;}
+  [data-testid="stMain"]:has(:is(.st-key-mlb_analyze,[class*="st-key-analysis_dock_"])) {height:calc(100dvh - var(--workspace-nav-inset) - var(--analysis-dock-height)) !important;}
   [data-testid="stAppViewBlockContainer"],.block-container {padding:8px 16px 24px !important;width:100% !important;max-width:100% !important;margin:0 !important;}
   [data-testid="stVerticalBlock"] {gap:12px;}
   .pl-header {min-height:56px !important;margin-bottom:4px !important;padding:8px 0 !important;}
@@ -4268,9 +4270,9 @@ div[class*="st-key-scan_candidate_"] .unified-decision-card {border:0 !important
   .candidate-call>strong {font-size:18px;}.candidate-call>span {font-size:13px;}.candidate-call>b {margin:0 0 0 auto;font-size:12px;}
   .st-key-nbap_market_controls [data-testid="stHorizontalBlock"] {display:grid !important;grid-template-columns:1fr 1fr !important;}
   .st-key-nbap_market_controls [data-testid="stColumn"] {width:100% !important;min-width:0 !important;}
-  :is(.st-key-nbap_analyze_action,.st-key-mlb_analyze,[class*="st-key-analysis_dock_"]) {position:fixed !important;left:0;right:0;bottom:var(--workspace-nav-inset) !important;width:100% !important;height:var(--analysis-dock-height);z-index:31;background:var(--bg);border-top:1px solid var(--border);padding:8px 16px !important;}
+  :is(.st-key-mlb_analyze,[class*="st-key-analysis_dock_"]) {position:fixed !important;left:0;right:0;bottom:var(--workspace-nav-inset) !important;width:100% !important;height:var(--analysis-dock-height);z-index:31;background:var(--bg);border-top:1px solid var(--border);padding:8px 16px !important;}
   body:has(input[role="combobox"][aria-expanded="true"]) [data-testid="stMain"] {height:100dvh !important;}
-  body:has(input[type="number"]:focus,input[type="text"]:not([role="combobox"]):focus) [data-testid="stMain"]:has(:is(.st-key-nbap_analyze_action,.st-key-mlb_analyze,[class*="st-key-analysis_dock_"])) {height:calc(100dvh - var(--workspace-nav-inset)) !important;}
+  body:has(input[type="number"]:focus,input[type="text"]:not([role="combobox"]):focus) [data-testid="stMain"]:has(:is(.st-key-mlb_analyze,[class*="st-key-analysis_dock_"])) {height:calc(100dvh - var(--workspace-nav-inset)) !important;}
   body:has(input[type="number"]:focus,input[type="text"]:not([role="combobox"]):focus,input[role="combobox"][aria-expanded="true"]) :is(.st-key-nbap_analyze_action,.st-key-mlb_analyze,[class*="st-key-analysis_dock_"]) {position:static !important;height:auto;padding:8px 0 !important;}
   .st-key-learning_filter_controls [data-testid="stHorizontalBlock"] {display:grid !important;grid-template-columns:minmax(0,1fr) !important;gap:10px !important;}
   .st-key-learning_filter_controls [data-testid="stColumn"] {width:100% !important;min-width:0 !important;}
@@ -4508,10 +4510,28 @@ div[class*="st-key-research_inspector_"] [data-testid="stExpander"] {border-left
 .st-key-workspace_navigation button[kind="primary"] {background:#67eed114!important}
 .st-key-workspace_navigation button:hover,div[class*="st-key-research_board_row_"]:hover {background:#ffffff09!important}
 div[class*="st-key-research_board_row_"]:has(button[kind="primary"]) {background:#67eed10c}
-.workspace-heading,.workspace-page-head {border-left:3px solid var(--accent);padding-left:16px!important}
+.workspace-heading,.workspace-page-head {border-left:0!important;padding:12px 0 16px!important}
+.workspace-heading span {color:var(--accent)!important;font:600 13px var(--font-mono)!important}
+.workspace-heading h1 {font:750 32px/1.2 var(--font-display)!important;padding:5px 0!important}
+.st-key-workspace_navigation {background:#0e1925!important;border-color:#293c4c!important}
+.st-key-workspace_navigation button[kind="primary"] {border-radius:8px!important;background:#66f1cd17!important}
+.st-key-analyzer_sport_navigation,.st-key-edge_league_select {background:var(--bg2)!important;border-radius:8px!important;padding:4px!important}
+:is(.st-key-analyzer_sport_navigation,.st-key-edge_league_select) button:is([kind="primary"],[kind="segmented_controlActive"]) {background:#203e48!important;border-color:#477479!important}
+.unified-decision-card {background:var(--bg2)!important;border-radius:8px!important;font-variant-numeric:tabular-nums}
+.unified-decision-score {background:#ffffff04!important}
+[data-testid="stExpander"] details {border-color:#304357!important;border-radius:8px!important;overflow-wrap:anywhere}
+[data-testid="stExpander"] summary {min-height:48px!important}
+button:focus-visible,summary:focus-visible {outline:2px solid var(--accent)!important;outline-offset:2px}
 .research-row-score strong,.desk-stats b {font-variant-numeric:tabular-nums}
 [data-testid="stExpander"] summary {background:var(--bg2)!important;color:var(--text)!important}
 @media(max-width:768px) {
+  .workspace-heading h1 {font-size:24px!important}
+  .workspace-heading {display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 12px;padding:4px 0 8px!important;margin:0!important}
+  .workspace-heading p {margin:0!important;font-size:14px!important}
+  .st-key-nbap_market_controls [data-testid="stHorizontalBlock"] {grid-template-columns:minmax(0,1.25fr) minmax(0,1fr)!important;gap:8px!important}
+  .st-key-nbap_market_controls input {font-size:16px!important;min-width:0!important}
+  .st-key-nbap_market_controls [data-testid="stNumberInput"] button {min-width:34px!important;width:34px!important;padding:0!important}
+  [data-testid="stMain"]:has(.st-key-nbap_analyze_action) .block-container {padding-bottom:var(--safe-bottom)!important}
   .st-key-court_desk {padding:22px 12px 14px!important;background-size:auto 78%;background-position:right top}
   .court-title h1 {font-size:30px!important;padding:8px 0 22px!important}
   .court-title span {font-size:13px}
@@ -7020,7 +7040,7 @@ def render_cfb_scanner():
         st.download_button("Download debugger", report, "cfb-scanner-debug.txt", key="cfb_debug_download")
 
 
-NBA_POINTS_MODEL_VERSION = "nba-points-v2.5-shot-profile-beta"
+NBA_POINTS_MODEL_VERSION = "nba-points-v2.5.1-shot-profile-beta"
 NBAP_ESPN = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
 NBAP_LOG_COLUMNS = ["event_id", "date", "season", "phase", "team_id", "opponent_id", "venue", "MIN", "PTS", "FGM", "FGA", "FG3M", "FG3A", "FTM", "FTA", "REB", "AST"]
 # Display-only ESPN team labels; never used to match a forecast or roster.
@@ -9053,8 +9073,10 @@ def nbap_shot_adjustments(current, matchup):
             eligible = (recent >= 10) & (prior >= 10)
             gap = made/recent.clip(min=1) - old/prior.clip(min=1)
             swing = float((recent/rm * [2,3,1] * np.where(eligible,gap,0)).sum())
-            if abs(swing)*36 >= 3:
-                regression = float(np.clip(-.08*swing,-1/36,1/36))
+            # Ease into regression instead of jumping at 3 pts/36. Opposing
+            # swings in different shot types can offset each other.
+            excess = np.sign(swing)*max(0.,abs(swing)-3/36)
+            regression = float(np.clip(-.08*excess,-1/36,1/36))
             trend = f"L5 vs previous {len(rows)-5} per 36: volume {36*volume:+.1f} pts, conversion {36*swing:+.1f} pts ({int(eligible.sum())}/3 types with 10+ attempts each window)"
     return [("Shot profile matchup",fit,profile),("Shooting regression",trend,regression)]
 
@@ -9224,7 +9246,13 @@ def nbap_model_inputs(snapshot):
                          & (complete.MIN > 0) & (complete.FG3M >= 0) & (complete.FTM >= 0)
                          & (complete.FGA-complete.FG3A >= complete.FGM-complete.FG3M)
                          & (complete.PTS == 2*complete.FGM+complete.FG3M+complete.FTM)]
-    return {"shot_adjustments": nbap_shot_adjustments(valid, matchup),
+    # Never backfill a missing recent box with an older appearance.
+    ordered = current.sort_values("date", ascending=False)
+    contiguous = ordered.event_id.isin(valid.event_id).cummin()
+    shot_adjustments = nbap_shot_adjustments(ordered.loc[contiguous], matchup)
+    if not contiguous.all():
+        flags.append(f"Shooting profile: {int(contiguous.sum())} consecutive complete games before missing or inconsistent shot data")
+    return {"shot_adjustments": shot_adjustments,
             "logs": logs.drop(columns="weight"), "weights": weights, "values": values, "projection": projection,
             "projected_minutes": projected_minutes, "shot_path": shot_path, "sigma": sigma, "uncertainty": uncertainty,
             "confidence": confidence, "evidence_parts": evidence_parts, "warning_penalty": warning_penalty,
@@ -10240,14 +10268,18 @@ def nbap_render_result(result, key):
     .nba-health{border-left:3px solid #79b8ff;background:var(--bg2);padding:14px 16px;margin:12px 0 18px;overflow-wrap:anywhere}
     .nba-health.attention{border-left-color:#ff9b9b}.nba-health strong{font-size:17px;color:var(--text)}
     .nba-health p{font-size:14px;line-height:1.6;margin:8px 0;color:var(--text2)}.nba-health small{display:block;font-size:12px;line-height:1.6;color:var(--text3)}
-    .nba-brief-columns{display:grid;grid-template-columns:1fr 1fr;gap:24px;border-block:1px solid var(--border);padding:18px 0;margin:14px 0}
+    .nba-brief-columns{display:grid;grid-template-columns:1fr 1fr;gap:24px;border-bottom:1px solid var(--border);padding:12px 0;margin:0}
+    .nba-brief-columns section h3:before {content:"";display:inline-block;width:12px;height:4px;margin:0 8px 4px 0;background:var(--accent)}
+    .nba-brief-columns section+section h3:before {background:var(--orange)}
     .nba-brief-columns h3{font-size:16px!important;letter-spacing:0!important;margin:0 0 10px!important}
     .nba-brief-columns p{font-size:14px!important;line-height:1.6;margin:8px 0;overflow-wrap:anywhere;color:var(--text2)}
     .nba-brief-facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;padding:12px 0}
     .nba-brief-facts span{display:block;font-size:14px;color:var(--text2)}
     .nba-brief-facts strong{display:block;font-size:22px;letter-spacing:0;overflow-wrap:anywhere;color:var(--text)}
     .nba-brief-quote{font-size:14px;line-height:1.6;padding:8px 0;overflow-wrap:anywhere;color:var(--text2)}
-    @media(max-width:600px){.nba-brief-columns{grid-template-columns:1fr;gap:12px}.nba-brief-facts{grid-template-columns:repeat(2,minmax(0,1fr))}}
+    .nba-brief-facts {border-block:1px solid var(--border2);font-variant-numeric:tabular-nums}
+    .nba-brief-facts strong {font-size:26px;color:var(--accent)}
+    @media(max-width:600px){.nba-brief-columns{grid-template-columns:1fr;gap:12px}.nba-brief-facts{gap:8px}.nba-brief-facts strong{font-size:21px}.nba-brief-facts span{font-size:13px}}
     </style>""", unsafe_allow_html=True)
     st.markdown(nbap_health_html(result), unsafe_allow_html=True)
     render_entry_decision(result["score"], result["action"], f"Points · {result['side']} {result['line']:g}",
@@ -10261,9 +10293,9 @@ def nbap_render_result(result, key):
         st.caption(f"Before cap: {result['base_score']}/100 · WATCH capped at {result['score']}. "
                    + "; ".join(result["entry_blockers"] or result["gates"]))
     rows = lambda values: "".join(f"<p>{html.escape(value)}</p>" for value in values)
+    st.markdown(f"<div class='nba-brief-facts'><div><span>Points</span><strong>{result['projection']:.1f}</strong></div><div><span>Minutes</span><strong>{result['projected_minutes']:.1f}</strong></div><div><span>Cushion</span><strong>{brief['cushion']:+.1f} pts</strong></div></div>", unsafe_allow_html=True)
     st.markdown(f"<div class='nba-brief-columns'><section><h3>Supporting this direction</h3>{rows(brief['supports'])}</section><section><h3>Risks &amp; checks</h3>{rows(brief['risks'])}</section></div>", unsafe_allow_html=True)
-    st.markdown(f"<div class='nba-brief-facts'><div><span>Projected points</span><strong>{result['projection']:.1f}</strong></div><div><span>Projected minutes</span><strong>{result['projected_minutes']:.1f}</strong></div><div><span>Selected-side cushion</span><strong>{brief['cushion']:+.1f} pts</strong></div></div>", unsafe_allow_html=True)
-    st.caption(f"80% model outcome range: {brief['interval']} points · Coverage not yet validated. Positive cushion favors the selected side; it is not a payout edge.")
+    st.caption(f"80% model outcome range: {brief['interval']} points · Coverage not yet validated. Selected-side cushion: a positive number favors {result['side']}, not necessarily a profitable entry.")
     st.caption(f"Minutes basis: {result['role_source']} · {result['current_games']} current-team regular appearances. Analysis snapshot: {hub_timestamp(result['snapshot_at'])}.")
     st.caption("NBA model calibration pending · Entry Score is a decision index, not a win probability.")
     if result.get("absence_note"):
@@ -10344,7 +10376,7 @@ def render_nbap_analyzer():
         st.button("Retry roster lookup", key="nbap_retry_rosters", on_click=nbap_retry_rosters, args=(_cache_date(), failed))
         return
     if directory.get("provider") in ("NBA.com", "Tank01"):
-        st.caption("Limited history · Unconfirmed participation caps ratings at WATCH.")
+        st.caption("Unconfirmed participation limits the rating to WATCH.")
     if directory["warnings"]:
         with st.expander("Data coverage"):
             st.code("\n".join(directory["warnings"]), language=None)
@@ -10390,7 +10422,7 @@ def render_nbap_analyzer():
     if jump and same and handoff.get("version") == NBA_POINTS_MODEL_VERSION:
         st.session_state.nbap_result = (request, handoff)
     with st.container(key="nbap_analyze_action"):
-        analyze = st.button("Analyze points", icon=":material/query_stats:", type="primary", key="nbap_analyze", use_container_width=True, disabled=game is None)
+        analyze = st.button("Analyze points", icon=":material/query_stats:", type="primary", key="nbap_analyze", use_container_width=True, disabled=game is None or line is None)
     saved_inputs = st.session_state.get("nbap_input_load")
     previous = None
     retry_keys = []
