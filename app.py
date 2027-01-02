@@ -4902,6 +4902,9 @@ def render_v9_quote(item, result, index, expanded):
                     unsafe_allow_html=True)
         if result.get("decision_intel"):
             st.caption(nbap_risk_summary(result))
+        if result.get("v30"):
+            info = result["v30"]
+            st.caption(f"{info['lineup']} · {info['cue']}")
         if item["health_label"]:
             st.caption(item["health_label"])
         if result.get("sample") and result.get("hits") is not None:
@@ -7187,7 +7190,7 @@ def render_cfb_scanner():
         st.download_button("Download debugger", report, "cfb-scanner-debug.txt", key="cfb_debug_download")
 
 
-NBA_POINTS_MODEL_VERSION = "nba-points-v2.9-opportunity-beta"
+NBA_POINTS_MODEL_VERSION = "nba-points-v3.0-role-opportunity-beta"
 NBAP_ESPN = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
 NBAP_LOG_COLUMNS = ["event_id", "date", "season", "phase", "team_id", "opponent_id", "venue", "MIN", "PTS", "FGM", "FGA", "FG3M", "FG3A", "FTM", "FTA", "REB", "AST"]
 # Display-only ESPN team labels; never used to match a forecast or roster.
@@ -8305,6 +8308,9 @@ def nbap_parse_box(payload):
                                     "MIN": mins, "PTS": pts, "started": a.get("starter") if isinstance(a.get("starter"), bool) else None})
     competitors = {str(c.get("team", {}).get("id", c.get("id", ""))): c for c in comp.get("competitors", [])}
     period = int(comp.get("status", {}).get("period", 4) or 4)
+    if 4 <= period <= 10:
+        for p in players:
+            p["ot_periods"] = period - 4
     stats_by_team = {}
     for team in payload.get("boxscore", {}).get("teams", []):
         tid = str(team.get("team", {}).get("id", ""))
@@ -8749,6 +8755,16 @@ def nbap_tank_source(kind, identity, season, events=(), pid=None, game=None):
                 box = sports_feeds.tank_read(gid)[0]
                 teams, logs = sports_feeds.tank_box(box,gid)
                 team["points"] = teams[identity[5:]][0]
+                # Infer extra periods only when both teams independently reconcile.
+                totals = [sum(p["MIN"] for p in logs.values() if p["team_id"] == "tank:"+tid) for tid in teams]
+                periods = round((totals[0]-240)/25)
+                if 0 <= periods <= 5 and all(abs(m-240-25*periods) <= 5 for m in totals):
+                    for p in data["players"]:
+                        if p["event_id"] == team["event_id"]:
+                            p["ot_periods"] = periods
+                            starter = box["playerStats"].get(p["player_id"][5:],{}).get("starter")
+                            if isinstance(starter,bool):
+                                p["started"] = starter
                 for pid,p in logs.items():
                     row = box["playerStats"][pid[5:]]
                     data["scorers"].append(dict(p, event_id=team["event_id"], player_id=pid,
@@ -9400,6 +9416,62 @@ def nbap_v26_context(snapshot, recent):
     return dict(role=role, defense=defense, tilt=tilt, role_note=role_note, defense_note=defense_note, script_note=script_note)
 
 
+def nbap_role_forecast(snapshot, current, complete, health):
+    """Estimate changes in workload, never a bonus for a high scoring average."""
+    import numpy as np
+    game, availability = snapshot["game"], snapshot.get("availability") or {}
+    role = {r["event_id"]:r for r in snapshot.get("role_rows", [])
+            if r.get("team_id")==game["team_id"] and r.get("season")==game["season"]
+            and r.get("phase")==2 and r.get("player_id")==snapshot["player"]["espn_id"]}
+    confirmed = (availability.get("verified") is True and availability.get("status")=="Available"
+                 and availability.get("source") in ("DunkAPI game lineup","NBA game lineup"))
+    state = str(availability.get("raw_status","")).lower()
+    lineup = ("Confirmed starter" if confirmed and state=="starter" else
+              "Confirmed bench" if confirmed and state=="bench" else
+              "Active · start unconfirmed" if confirmed else "Starting role unconfirmed")
+    recent = current.head(12)
+    starts = [role.get(e,{}).get("started") for e in recent.event_id]
+    known = [v for v in starts[:5] if isinstance(v,bool)]
+    conflict = len(known)>=4 and ((lineup=="Confirmed bench" and all(known))
+                                 or (lineup=="Confirmed starter" and not any(known)))
+    ot = [role.get(e,{}).get("ot_periods") for e in recent.event_id]
+    factors = np.array([48/(48+5*n) if type(n) is int and 0<n<=6 else 1. for n in ot])
+    minutes = recent.MIN.to_numpy(dtype=float)
+    regulation = minutes*factors
+    # Correct the recent minutes anchor, not the historical hit count or actual outcomes.
+    correction = float(np.mean((regulation-minutes)[:5])) if len(minutes) else 0.
+    cue, shift, volume = "Insufficient comparable games", 0., 0.
+    rates = {}
+    if len(complete)>=5:
+        last = complete.head(12)
+        for stat in ("FGA","FTA"):
+            base = last[stat].sum()/last.MIN.sum()
+            fresh = last.head(4)[stat].sum()/last.head(4).MIN.sum()
+            rates[stat] = float(.7*base+.3*fresh)
+    if len(recent)>=9:
+        before = float(np.median(regulation[4:]))
+        diff = float(np.median(regulation[:4]))-before
+        sustained = abs(diff)>=4 and sum((regulation[:4]-before)*np.sign(diff)>=3)>=3
+        cue = "Stable workload"
+        if sustained:
+            cue = "Minutes expanding" if diff>0 else "Minutes contracting"
+            # Shrink toward the recent role only when the earlier anchor still lags.
+            shift = float(np.sign(diff))
+        if len(complete)>=len(recent) and min(minutes[:4].sum(),minutes[4:].sum())>=72:
+            opp = recent.FGA.to_numpy(dtype=float)+.44*recent.FTA.to_numpy(dtype=float)
+            old = opp[4:].sum()/minutes[4:].sum()
+            new = opp[:4].sum()/minutes[:4].sum()
+            if old>0 and abs(new/old-1)>=.15 and sum((opp[:4]/minutes[:4]-old)*np.sign(new-old)>0)>=3:
+                volume = float(np.clip(.12*(new/old-1),-.03,.03))
+                cue += " · shot volume up" if volume>0 else " · shot volume down"
+    if conflict or health.get("restriction") or health.get("return_watch"):
+        shift = volume = 0.
+    return dict(lineup=lineup, starts=f"{sum(known)}/{len(known)}" if known else "Unavailable",
+                conflict=conflict, cue=cue, rates=rates, shift=shift, volume=volume,
+                target=float(np.median(regulation[:4])) if len(regulation) else 0.,
+                ot_delta=correction, ot_games=sum(bool(x) for x in ot), ot_known=sum(x is not None for x in ot))
+
+
 def nbap_model_inputs(snapshot):
     """Line-independent forecast, using only this frozen player-game snapshot."""
     import math
@@ -9572,6 +9644,7 @@ def nbap_model_inputs(snapshot):
     if not contiguous.all():
         flags.append(f"Shooting profile: {int(contiguous.sum())} consecutive complete games before missing or inconsistent shot data")
     return {"shot_adjustments": shot_adjustments, "v26":nbap_v26_context(snapshot,ordered.loc[contiguous]),
+            "v30":nbap_role_forecast(snapshot, ordered, ordered.loc[contiguous], health),
             "logs": logs.drop(columns="weight"), "weights": weights, "values": values, "projection": projection,
             "projected_minutes": projected_minutes, "shot_path": shot_path, "sigma": sigma, "uncertainty": uncertainty,
             "confidence": confidence, "evidence_parts": evidence_parts, "warning_penalty": warning_penalty,
@@ -9671,6 +9744,25 @@ def nbap_model(snapshot, market, line, side, line_type="Manual line - verify mar
                           effect=f"{delta:+.2f} pts · " + ("held neutral: teammate adjustment or restriction" if blocked else "bounded heuristic")))
     if projection != anchor:
         distribution = nbap_points_distribution(projection,distribution["sigma"],line)
+    v29 = distribution
+    profile = inputs["v30"]
+    prior_minutes = projected_minutes
+    corrected = prior_minutes + profile["ot_delta"]*inputs["role_weight"]
+    lag = profile["target"]-corrected
+    shift = float(np.clip(lag*.35,-1.5,1.5)) if lag*profile["shift"]>0 and not change else 0.
+    projected_minutes = max(0., min(health.get("reported_minutes_limit") or 48, corrected+shift))
+    # Do not stack a volume signal on the existing teammate or team-share adjustment.
+    volume = 0. if change or context["role"] else profile["volume"]
+    if prior_minutes>0 and (projected_minutes!=prior_minutes or volume):
+        projection *= (projected_minutes/prior_minutes)*(1+volume)
+        distribution = nbap_points_distribution(projection, v29["sigma"], line)
+    forecast = {k:float(rate*projected_minutes) for k,rate in profile["rates"].items()}
+    trace.extend([
+        dict(signal="Starting lineup",value=profile["lineup"], effect=f"Recent verified starts: {profile['starts']} · role check only"),
+        dict(signal="Overtime normalization",value=f"{profile['ot_games']} OT / {profile['ot_known']} covered",effect=f"Minutes {prior_minutes:.2f} → {corrected:.2f}; regulation equivalent"),
+        dict(signal="Role change",value=profile["cue"],effect=f"Residual minutes {shift:+.2f} · opportunity rate {volume:+.1%}"),
+        dict(signal="Opportunity forecast",value=" · ".join(f"{v:.1f} {k}" for k,v in forecast.items()) or "Incomplete shot history",
+             effect=f"v2.9 {v29['mean']:.2f} → v3.0 {projection:.2f} points; heuristic, not calibrated")])
     over, under, push, sigma = (distribution[k] for k in ("over", "under", "push", "sigma"))
     probability = over if side == "Over" else under
     score = int(round(.7 * probability * 100 + .3 * confidence))
@@ -9701,6 +9793,8 @@ def nbap_model(snapshot, market, line, side, line_type="Manual line - verify mar
                                  "Game-day status check; no probability boost"))
     if inputs["current_games"] < 5 or inputs["role_points"] < 12:
         pending.append("Current regular-season role not established")
+    if profile["conflict"]:
+        pending.append("Confirmed role differs from recent starts")
     if health["return_watch"]:
         pending.append("Return workload unconfirmed")
     if pending or health["restriction"]:
@@ -9759,6 +9853,9 @@ def nbap_model(snapshot, market, line, side, line_type="Manual line - verify mar
     if v251["push"] < 1:
         result["baseline_v251"] = v251[side.lower()]/(1-v251["push"])
     result["v251_chance"] = v251[side.lower()]
+    result["v30"] = dict(lineup=profile["lineup"], starts=profile["starts"], cue=profile["cue"],
+                         minutes=float(projected_minutes), points=float(projection), **forecast,
+                         baseline=v29[side.lower()]/(1-v29["push"]) if v29["push"]<1 else None)
     result["minutes_sensitivity"] = nbap_minutes_sensitivity(result)
     result["entry_blockers"] = entry_blockers
     result["participation_label"] = participation_label
@@ -9780,7 +9877,7 @@ def nbap_debug(result):
              f"Market: Points {result['side']} {result['line']:g} | {result['line_type']} | exact quote verified: {result['line_verified']}",
              f"History: {result['hits']}/{result['sample']} hit (unweighted); weighted {result['raw']:.1%}; {result['current_games']} current-team / {result['prior_games']} prior season; effective {result['effective_sample']:.1f}",
              f"Scoring law: {result.get('distribution_family', 'Legacy distribution')} | expected value equals displayed projection; prospective calibration pending",
-             f"Same quote: v2.5.1 {result['v251_chance']:.2%} vs v2.9 {result['probability']:.2%} (before push conditioning)",
+             f"Same quote: v2.5.1 {result['v251_chance']:.2%} vs v3.0 {result['probability']:.2%} (before push conditioning)",
              nbap_market_text(result),
              "Standard opportunity: " + nbap_opportunity_reason(result),
              "Teammate splits (without minus with; overlapping games, not additive):",
@@ -9890,7 +9987,7 @@ def nbap_replay_package(result):
               "game": {k: source["game"][k] for k in game_keys if k in source["game"]},
               "absence_split":source.get("absence_split"),
               "logs": result["logs"][NBAP_LOG_COLUMNS].to_dict("records"),
-              "role_rows": [{k: row[k] for k in ("event_id", "date", "season", "phase", "team_id", "player_id", "name", "MIN", "PTS", "started") if k in row}
+              "role_rows": [{k: row[k] for k in ("event_id", "date", "season", "phase", "team_id", "player_id", "name", "MIN", "PTS", "started", "ot_periods") if k in row}
                             for row in source.get("role_rows", [])],
               "health_games": [{k:row[k] for k in ("event_id", "date", "season", "phase", "team_id") if k in row} for row in source.get("health_games", [])],
               "matchup": {k: source.get("matchup", {})[k] for k in ("factor", "pace_factor", "defense_factor", "own_pace", "opponent_pace", "opponent_def_rating", "current_games", "games", "effective_games", "league_verified", "league_pace", "league_def_rating", "league_usable", "league_method", "league_teams", "reference_policy", "source") if k in source.get("matchup", {})},
@@ -10190,6 +10287,7 @@ def nbap_prediction_result(result):
             "nba_baseline_v251":result.get("baseline_v251"),
             "nba_decision_v91":result.get("decision_intel"), "nba_line_review":result.get("line_review"),
             "nba_market_v28":result.get("market_v28"),
+            "nba_role_v30":result.get("v30"),
             "nba_standard_opportunity":nbap_opportunity_reason(result) == "Included",
             "nba_minutes_sensitivity":result.get("minutes_sensitivity"),
             "nba_uncertainty_audit":result.get("uncertainty_audit"), "nba_source_audit":result["snapshot"].get("source_audit", {}),
@@ -10207,6 +10305,15 @@ def nbap_capture(results, source):
     return save_model_prediction_batch(rows, str(uuid.uuid4()), st.session_state.session_id, source) if rows else 0
 
 
+def nbap_final_workload(box):
+    fields = {}
+    for name, stat in (("minutes","MIN"),("fga","FGA"),("fta","FTA")):
+        value = nfl_number(box.get(stat))
+        if value is not None and 0 <= value <= 100:
+            fields[name] = float(value)
+    return fields
+
+
 def nbap_settlement(row):
     import math
     event = str(row.get("event_id") or _tracker_metadata_value(row, "Event ID") or "")
@@ -10216,11 +10323,16 @@ def nbap_settlement(row):
     try:
         if event.startswith("tank:") or player.startswith("tank:"):
             import sports_feeds
-            actual = sports_feeds.tank_points(event, player)
+            import re
+            if not re.fullmatch(r"tank:\d{8}_[A-Z]{2,3}@[A-Z]{2,3}",event) or not re.fullmatch(r"tank:\d+",player):
+                return {"actual":None, "void":False}
+            gid = event[5:]
+            box = sports_feeds.tank_box(sports_feeds.tank_read(gid)[0],gid)[1].get(player,{})
+            actual = box.get("PTS")
             if actual is None:
                 return {"actual":None, "void":False}
             return {"actual":actual, "void":False, "audit":{"version":"tank-final-box-v1",
-                    "source":"Tank01 final box score", "event_id":event, "player_id":player,
+                    "source":"Tank01 final box score", "event_id":event, "player_id":player, **nbap_final_workload(box),
                     "completed":True, "played":True, "phase":2, "market":"Points", "actual":actual,
                     "checked_at":pd.Timestamp.now(tz="UTC").isoformat()}}
         if event.startswith("nba:") or player.startswith("nba:"):
@@ -10233,7 +10345,7 @@ def nbap_settlement(row):
             if len(found) != 1:
                 return {"actual": None, "void": False}
             actual = found[0]["PTS"]
-            return {"actual":actual, "void":False, "audit":{"version":"nba-final-log-v1", "source":"NBA.com final game logs",
+            return {"actual":actual, "void":False, "audit":{"version":"nba-final-log-v1", "source":"NBA.com final game logs", **nbap_final_workload(found[0]),
                     "event_id":event, "player_id":player, "completed":True, "played":True, "phase":2,
                     "market":"Points", "actual":actual, "checked_at":pd.Timestamp.now(tz="UTC").isoformat()}}
         payload = nbap_json(f"{NBAP_ESPN}/summary?event={event}")
@@ -10260,7 +10372,7 @@ def nbap_settlement(row):
                 or not math.isfinite(found[0]["MIN"]) or found[0]["MIN"] < 0):
             return {"actual": None, "void": False}
         return {"actual":actual, "void":False,
-                "audit":{**audit, "played":True, "actual":actual, "minutes":found[0]["MIN"], "team_id":found[0]["team_id"]}}
+                "audit":{**audit, "played":True, "actual":actual, **nbap_final_workload(found[0]), "team_id":found[0]["team_id"]}}
     except Exception:
         return {"actual": None, "void": False}
 
@@ -11035,6 +11147,11 @@ def nbap_render_result(result, key):
                    + (" · ".join(info["risks"]) or "No additional cautions"))
     st.markdown(nbap_health_html(result), unsafe_allow_html=True)
     nbap_points_range(result, brief)
+    if result.get("v30"):
+        role = result["v30"]
+        st.markdown(f"**{role['lineup']}** · {role['cue']}")
+        shots = f"{role['FGA']:.1f} FGA · {role['FTA']:.1f} FTA" if "FGA" in role else "Shot sample incomplete"
+        st.caption(f"Projected volume: {shots} · Recent recorded starts: {role['starts']}")
     if result.get("market_v28"):
         st.caption(nbap_market_text(result))
         ref = result["market_v28"]
@@ -11117,11 +11234,12 @@ def nbap_render_result(result, key):
             st.caption(trial["mix"])
             st.dataframe(pd.DataFrame(trial["rows"]),hide_index=True,use_container_width=True)
             st.caption(trial["note"] + ". These scenarios contribute 40% of the final projection.")
-    with st.expander("Scoring role, game script and matchup · v2.9"):
-        if "v251_chance" in result:
-            st.caption(f"Same line · v2.5.1 {result['v251_chance']:.1%} → v2.9 {result['probability']:.1%} · Calibration pending")
+    with st.expander("Scoring role, game script and matchup · v3.0"):
+        baseline = (result.get("v30") or {}).get("baseline")
+        if baseline is not None and result["push"] < 1:
+            st.caption(f"Excluding pushes · v2.9 {baseline:.1%} → v3.0 {result['probability']/(1-result['push']):.1%} · Calibration pending")
         for row in result["trace"]:
-            if row["signal"] in ("Shot profile matchup", "Shooting regression","Offensive role","Game script","Position defense"):
+            if row["signal"] in ("Starting lineup","Overtime normalization","Role change","Opportunity forecast","Shot profile matchup", "Shooting regression","Offensive role","Game script","Position defense"):
                 st.markdown(f"**{row['signal']}** · {row['effect']}")
                 st.caption(row["value"])
     with st.expander("Model debugger - copy report"):
@@ -13129,7 +13247,7 @@ def build_model_prediction_rows(results: list, scan_id: str,
             "nba_replay_input",
             "nba_uncertainty_audit", "nba_source_audit", "evidence_warning_penalty",
             "nba_health_context", "nba_availability_report", "nba_minutes_sensitivity", "nba_absence_shadow_v1", "nba_workload_mix_v1", "nba_baseline_v23", "nba_baseline_v24", "nba_baseline_v251", "nba_decision_v91", "nba_line_review",
-            "nba_market_v28", "nba_standard_opportunity",
+            "nba_market_v28", "nba_standard_opportunity", "nba_role_v30",
             "entry_blockers",
             "nfl_game_snapshot", "nfl_game_price",
             "nba_game_snapshot", "nba_game_price",
@@ -14470,6 +14588,10 @@ def _learning_nba_validation(predictions: list, version: str, source: str = "All
                              and re.fullmatch(r"tank:\d+", player)):
                 continue
             provenance = ("tank-final-box-v1", "Tank01 final box score") if tank else ("nba-final-box-v1", "ESPN final box score")
+            if event.startswith("nba:") or player.startswith("nba:"):
+                if not re.fullmatch(r"nba:002\d{7}",event) or not re.fullmatch(r"nba:\d+",player):
+                    continue
+                provenance = ("nba-final-log-v1","NBA.com final game logs")
             if ((audit.get("version"), audit.get("source")) != provenance
                     or str(audit.get("event_id")) != str(selected["event_id"])
                     or str(audit.get("player_id")) != str(selected["player_id"])
@@ -14516,6 +14638,28 @@ def _learning_nba_validation(predictions: list, version: str, source: str = "All
         outcome = float(final["result"] == "Hit")
         dimensions = _learning_decision_dimensions(selected)
         shadow = signals.get("nba_absence_shadow_v1")
+        forecast = signals.get("nba_role_v30")
+        forecast = forecast if isinstance(forecast,dict) else {}
+        box = final["signal_snapshot"]["nba_settlement_audit"]
+        diag = None
+        expected = number(forecast.get("points"))
+        if expected is not None and expected >= 0:
+            diag = {"Player":selected.get("player") or selected["player_id"],
+                    "Prop":f"{selected['side']} {selected['line']}", "Result":final["result"],
+                    "Projected":round(expected,2), "Actual":actual, "Error":round(actual-expected,2),
+                    "Event":selected["event_id"]}
+            pm, am = number(forecast.get("minutes")), number(box.get("minutes"))
+            attempts = [number(x) for x in (forecast.get("FGA"),forecast.get("FTA"),box.get("fga"),box.get("fta"))]
+            if pm and pm>0 and am is not None and am>=0:
+                at_minutes = expected * am/pm
+                diag["Minutes effect"] = round(at_minutes-expected,2)
+                if all(x is not None and x>=0 for x in attempts):
+                    pf,pt,af,at = attempts
+                    # Sequential decomposition: minutes, then volume, then remaining conversion error.
+                    if pf+.44*pt>0:
+                        at_volume = expected*(af+.44*at)/(pf+.44*pt)
+                        diag["Volume effect"] = round(at_volume-at_minutes,2)
+                        diag["Efficiency / mix"] = round(actual-at_volume,2)
         ref = signals.get("nba_market_v28")
         if not (isinstance(ref,dict) and selected.get("line_verified") is True
                 and ref.get("kind") in ("Feed","Interpolated")
@@ -14525,6 +14669,7 @@ def _learning_nba_validation(predictions: list, version: str, source: str = "All
             ref = {}
         rows.append({"player_game":(str(selected["event_id"]), str(selected["player_id"])), "event":str(selected["event_id"]),
                      "market_kind":ref.get("kind"), "market_chance":ref.get("chance"),
+                     "postgame":diag, "baseline_v29":number(forecast.get("baseline")),
                      "opportunity":signals.get("nba_standard_opportunity") is True and line_type == "Standard payout",
                      "absence_shadow":shadow,
                      "workload_mix":signals.get("nba_workload_mix_v1"),
@@ -14563,6 +14708,11 @@ def _learning_nba_validation_report(audit: dict) -> tuple:
     rows = audit["rows"]
     overall = _learning_nba_validation_summary(rows, "All source-verified outcomes")
     table = [overall] if overall else []
+    paired = [r for r in rows if r.get("baseline_v29") is not None and 0 <= r["baseline_v29"] <= 1]
+    if paired:
+        previous = [dict(r,prob=r["baseline_v29"],brier=(r["baseline_v29"]-r["actual"])**2) for r in paired]
+        table.extend([_learning_nba_validation_summary(paired,"Matched: v3.0 live"),
+                      _learning_nba_validation_summary(previous,"Matched: v2.9 baseline")])
     opportunities = [r for r in rows if r.get("opportunity")]
     if opportunities:
         table.append(_learning_nba_validation_summary(opportunities, "Standard Opportunities"))
@@ -14646,6 +14796,13 @@ def _learning_nba_validation_report(audit: dict) -> tuple:
     for reason, count in sorted(audit["invalid"].items()):
         lines.append(f"Excluded outcome: {reason}: {count}")
     closes = audit.get("closing", [])
+    diagnostics = [r["postgame"] for r in rows if r.get("postgame")]
+    if diagnostics:
+        lines += ["", "POSTGAME · ACTUAL MINUS PROJECTED POINTS",
+                  "Minutes, volume (FGA + 0.44 FTA), then efficiency / shot mix. Descriptive, not causal. Missing details are not zeros."]
+        columns = list(dict.fromkeys(k for d in diagnostics for k in d))
+        lines.append(" | ".join(columns))
+        lines.extend(" | ".join(str(d.get(k,"N/A")) for k in columns) for d in diagnostics)
     lines += ["", "STANDARD OPPORTUNITIES · CLOSING PROXY",
               "First qualifying decision vs last verified standard line observed within 15 minutes of tip. Positive = earlier line was easier. Not official closing odds.",
               f"Matched player/game/sides: {len(closes)}"]
@@ -14664,7 +14821,7 @@ def _learning_nba_validation_report(audit: dict) -> tuple:
               "Injury and return cohorts use saved pregame context, not today's injury feed. Unlisted is not medical clearance.",
               "Each player/game has equal weight inside each cohort; alternative lines are averaged within it.",
               "Cohorts overlap. Players in the same game remain correlated; no independent-sample confidence intervals are claimed.",
-              "Only exact-player/event completed regular-season ESPN or Tank01 box scores with saved provenance are scored. DNP is void, not a loss.",
+              "Only exact-player/event completed regular-season ESPN, NBA.com or Tank01 records with saved provenance are scored. DNP is void, not a loss.",
               "Brier and hit rates condition on no push; pushes and voids are counted separately. Lower Brier is better.",
               "Standard, reduced-payout and manual/unverified quotes are separate. Hit rate is not entry profitability.",
               "Feed uses probability_of_more (Under = complement). Interpolated uses nearby alternate lines, not published odds. Matched pairs use identical quotes. Difference bands split at -5 and +5 percentage points.",
@@ -14687,6 +14844,11 @@ def render_nba_validation_dashboard(predictions: list) -> None:
             st.rerun()
         audit = _learning_nba_validation(selected, NBA_POINTS_MODEL_VERSION, source)
         table, report = _learning_nba_validation_report(audit)
+        diagnostics = [r["postgame"] for r in audit["rows"] if r.get("postgame")]
+        if diagnostics:
+            st.markdown("**Postgame · Where the projection differed**")
+            st.caption("Actual minus projected points. Minutes, shot volume and remaining efficiency / shot mix are estimates, not proven causes. Blank means unavailable.")
+            st.dataframe(pd.DataFrame(diagnostics), hide_index=True, use_container_width=True)
         closes = audit.get("closing", [])
         if closes:
             better = sum(c["Advantage"] > 0 for c in closes)
