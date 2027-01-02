@@ -3981,7 +3981,7 @@ div[data-testid="stHorizontalBlock"]:has(.stat-card) > div[data-testid="stColumn
 
 /* PropIQ Workspace: shared theme and responsive app shell. */
 :root {
-  --bg:#090f17; --bg2:#111e2b; --bg3:#1b2b3b; --bg4:#304357;
+  --bg:#0c0e11; --bg2:#171b20; --bg3:#222831; --bg4:#343e4a; --ice:#a4d4ff;
   --surface:var(--bg2); --surface2:var(--bg3); --surface-0:var(--bg);
   --surface-1:var(--bg2); --surface-2:var(--bg3); --surface-3:var(--bg4);
   --text:#f6f8fa; --text2:#cad2dc; --text3:#9ba9b9;
@@ -3992,7 +3992,7 @@ div[data-testid="stHorizontalBlock"]:has(.stat-card) > div[data-testid="stColumn
   --font-display:'Plus Jakarta Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; --font-body:'DM Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
   --font-mono:'IBM Plex Mono',monospace; --shadow-sm:none; --shadow-md:0 8px 24px #0003;
   --shadow-lg:0 12px 36px #0004; --shadow-teal:none; --shadow-green:none; --shadow-red:none;
-  --nav-height:68px; --v8-nav-height:68px;
+  --nav-height:82px; --v8-nav-height:var(--nav-height);
   --workspace-nav-inset:calc(var(--nav-height) + env(safe-area-inset-bottom)); --analysis-dock-height:62px;
   --safe-bottom:calc(var(--nav-height) + 20px + env(safe-area-inset-bottom));
   --v8-safe-bottom:var(--safe-bottom);
@@ -4545,6 +4545,85 @@ button:focus-visible,summary:focus-visible {outline:2px solid var(--accent)!impo
   .st-key-hub_workspace .st-key-hub_actions button {padding:4px!important}
   .st-key-brand_home button p {font-size:21px!important}
 }
+/* v9: navigation, quote actions and forecast hierarchy */
+.st-key-brand_home button p:after {content:"v9";font:600 11px var(--font-mono);vertical-align:super;margin-left:5px;color:var(--accent)}
+.st-key-workspace_header {border-bottom:1px solid var(--border);margin-bottom:4px}
+.st-key-workspace_navigation {background:#181d22f7!important}
+.st-key-workspace_navigation button {position:relative;transition:color .16s, background .16s}
+.st-key-workspace_navigation button[kind="primary"] {box-shadow:none!important}
+.st-key-workspace_navigation button[kind="primary"]:after {content:"";height:3px;background:var(--accent);width:22px;position:absolute;bottom:0;border-radius:2px;animation:v9tab .18s ease-out}
+@keyframes v9tab {from {transform:scaleX(.2)}}
+@keyframes v9enter {from {opacity:.4;transform:translateY(4px)}}
+@keyframes v9load {from{background-position:160% 0}to{background-position:-60% 0}}
+.workspace-heading,.unified-decision-card,.st-key-nba_inline_detail {animation:v9enter .2s ease-out}
+.stApp button:active:not(:disabled) {transform:scale(.977);filter:brightness(1.17)}
+.stApp button:focus-visible {outline:2px solid var(--ice)!important}
+.st-key-analyzer_sport_navigation,.st-key-workspace_sport_switcher {background:var(--bg2)!important;border-radius:8px}
+.st-key-workspace_sport_switcher button[kind="primary"],.st-key-analyzer_sport_navigation button[kind="primary"] {background:#243739!important;border-color:#38635b!important}
+.workspace-heading span,.shell-context span,.nba-brief-quote {color:var(--ice)!important}
+.research-identity {padding:14px 0!important;border-block:1px solid var(--border);background:transparent!important}
+.research-identity .research-avatar {width:60px!important;height:60px!important;border-radius:50%!important;background:var(--team-tint,var(--bg3))!important}
+.research-identity strong {font:750 23px/1.25 var(--font-display)!important;overflow-wrap:anywhere}
+.unified-decision-card {--verdict:var(--accent);border:1px solid var(--border)!important;border-top:3px solid var(--verdict)!important;grid-template-columns:154px minmax(0,1fr)!important}
+.unified-decision-card.watch {--verdict:var(--orange)}
+.unified-decision-card.pass {--verdict:var(--text3)}
+.unified-decision-score {text-align:center;align-self:stretch!important;padding:22px 8px!important;background:color-mix(in srgb,var(--verdict) 6%,var(--bg2))!important}
+.unified-decision-number {font:750 66px/1.12 var(--font-display)!important}
+.unified-decision-number small {display:block!important}
+.unified-decision-action {font-size:27px!important;overflow-wrap:anywhere}
+.unified-decision-call {min-width:0;padding:18px!important}
+.unified-decision-meta {white-space:normal!important;overflow-wrap:anywhere;margin-top:6px!important}
+.nba-brief-facts div:nth-child(2) strong {color:var(--ice)!important}
+.nba-brief-facts div:last-child strong {color:var(--text)!important}
+.nba-brief-columns details {min-width:0;border-bottom:1px solid var(--border)}
+.nba-brief-columns summary {cursor:pointer;padding:12px 0;color:var(--accent);font-size:16px;font-weight:650}
+.nba-brief-columns details:last-child summary {color:var(--orange)}
+.v9load {display:grid;gap:10px;padding:12px 0}
+.v9load i {height:16px;border-radius:4px;background:linear-gradient(100deg,var(--bg2) 25%,var(--bg4) 45%,var(--bg2) 65%);background-size:240% 100%;animation:v9load 1.6s linear infinite}
+.v9load i:first-child {width:46%;height:24px}.v9load i:last-child {width:72%}
+.v9progress {display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid var(--border);font-size:14px}
+.v9progress b {color:var(--ice)}
+[data-testid="stHorizontalBlock"]:has(.st-key-v9tier_0) {display:grid!important;grid-template-columns:.7fr .85fr 1fr 1.6fr!important;gap:4px!important;width:100%!important}
+[data-testid="stHorizontalBlock"]:has(.st-key-v9tier_0) [data-testid="stColumn"] {width:100%!important;min-width:0!important;grid-column:auto!important}
+[class*="st-key-v9tier_"] button {padding:5px 2px!important;border-radius:6px!important;min-height:44px!important;min-width:0!important}
+[class*="st-key-v9tier_"] button p {font-size:14px!important}
+[class*="st-key-v9tier_"] button[kind="primary"] {background:#203b36!important;border-color:var(--accent)!important}
+[class*="st-key-v9tier_"] button[kind="primary"] p {color:var(--accent)!important}
+div[class*="st-key-v9quote_"] {padding:16px 0!important;border-bottom:1px solid var(--border);gap:8px!important}
+.v9line {display:grid;grid-template-columns:48px minmax(0,1fr) 78px;gap:12px;align-items:center;font-variant-numeric:tabular-nums}
+.v9line strong {font:700 18px/1.28 var(--font-display);overflow-wrap:anywhere}
+.v9line .research-row-avatar {width:48px!important;height:48px!important;border-radius:50%;overflow:hidden}
+.v9line small {display:block;color:var(--text2);font-size:13px;line-height:1.4}
+.v9line b {font-size:15px;color:var(--ice)}
+.v9rating {text-align:right;color:var(--text3)}
+.v9rating strong {font-size:32px}.v9rating small {font-size:12px;font-weight:700;color:inherit}
+.v9line.play .v9rating {color:var(--accent)}.v9line.watch .v9rating {color:var(--orange)}
+div[class*="st-key-v9quote_"] [data-testid="stHorizontalBlock"],[data-testid="stHorizontalBlock"]:has(.st-key-nbap_scan_sort) {display:grid!important;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr) minmax(0,1.25fr)!important;gap:6px!important}
+[data-testid="stHorizontalBlock"]:has(.st-key-nbap_scan_sort) {grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)!important}
+div[class*="st-key-v9quote_"] [data-testid="stColumn"],[data-testid="stHorizontalBlock"]:has(.st-key-nbap_scan_sort) [data-testid="stColumn"] {width:100%!important;min-width:0!important;grid-column:auto!important}
+div[class*="st-key-v9quote_"] button {min-height:44px!important;padding:4px!important;gap:4px!important;background:var(--bg2)!important}
+div[class*="st-key-v9quote_"] button p {font-size:14px!important}
+div[class*="st-key-v9open_"] button p {color:var(--accent)!important}
+@media(max-width:768px) {
+  .st-key-workspace_navigation {left:10px!important;right:10px!important;width:calc(100% - 20px)!important;bottom:calc(8px + env(safe-area-inset-bottom))!important;padding:5px!important;border:1px solid #36414b!important;border-radius:18px!important;box-shadow:0 5px 24px #0008!important;backdrop-filter:blur(18px)}
+  .st-key-workspace_navigation [data-testid="stHorizontalBlock"] {gap:1px!important}
+  .st-key-workspace_navigation button {padding:4px 0!important;min-height:54px!important}
+  .st-key-workspace_navigation button p {font-size:12px!important}
+  .st-key-brand_home button p {font-size:18px!important}
+  .unified-decision-card {grid-template-columns:94px minmax(0,1fr)!important}
+  .unified-decision-number {font-size:44px!important}
+  .unified-decision-call {padding:14px 10px!important}
+  .unified-decision-action {font-size:22px!important}
+  .v9line {grid-template-columns:40px minmax(0,1fr) 62px;gap:9px}
+  .v9line .research-row-avatar {width:40px!important;height:40px!important}
+  .v9line strong {font-size:16px}.v9rating strong {font-size:29px}
+  .st-key-nba_inline_detail {padding:8px 0!important;border:0!important;background:transparent!important}
+}
+@media(max-width:375px) {
+  div[class*="st-key-v9quote_"] button [data-testid="stIconMaterial"] {display:none!important}
+  [class*="st-key-v9tier_"] button p {font-size:12px!important}
+  .st-key-workspace_navigation button p {font-size:11px!important;white-space:normal!important}
+}
 @media(prefers-reduced-motion:reduce) {* {animation:none !important;scroll-behavior:auto !important;transition:none !important;}}
 @media(max-width:360px) {
   .st-key-nbap_market_controls [data-testid="stNumberInput"] button {width:32px !important;min-width:32px !important;padding:0 !important;}
@@ -4571,12 +4650,18 @@ def render_player_identity(name, context, image=""):
     try:
         parts = urlsplit(str(image or ""))
         host = (parts.hostname or "").lower()
-        allowed = parts.scheme == "https" and not parts.username and (host == "espncdn.com" or host.endswith(".espncdn.com") or host == "img.mlbstatic.com")
+        allowed = parts.scheme == "https" and not parts.username and (host == "espncdn.com" or host.endswith(".espncdn.com") or host in ("img.mlbstatic.com", "cdn.nba.com"))
     except ValueError:
         allowed = False
     media = f"<img src='{escape(image)}' alt='' loading='lazy' referrerpolicy='no-referrer'>" if allowed else ""
+    team = str(context).split(" · ")[0]
+    tint = "#243442"
+    for codes, color in [("BOS MIL DAL CHA MIN", "#16453f"), ("ATL CHI HOU MIA POR TOR CLE", "#502633"),
+                         ("LAL SAC PHX UTA UTAH", "#382d53"), ("NY NYK OKC ORL GS GSW PHI LAC DEN DET IND MEM WAS WSH", "#193c60")]:
+        if str(team).upper() in codes.split():
+            tint = color
     st.markdown(
-        f"<div class='research-identity'><div class='research-avatar'><span>{escape(initials)}</span>{media}</div>"
+        f"<div class='research-identity' style='--team-tint:{tint}'><div class='research-avatar'><span>{escape(initials)}</span>{media}</div>"
         f"<div><strong>{escape(name)}</strong><span>{escape(context)}</span></div></div>",
         unsafe_allow_html=True,
     )
@@ -4718,6 +4803,8 @@ def research_board_item(row, sport, score=None, action=None):
         points = [int(v) for v in logs["PTS"].head(10).tolist()[::-1]] if logs is not None and "PTS" in logs else []
         extras = dict(points=points, chance=row.get("probability"), projection=row.get("projection"),
                       logo=f"https://a.espncdn.com/i/teamlogos/nba/500/{team}.png" if team.isascii() and team.isalpha() and 2<=len(team)<=4 else "")
+        if game.get("game_id") and row.get("snapshot", {}).get("player") and "gates" in row:
+            extras["quote"] = row
         availability = row.get("snapshot", {}).get("availability", {})
         health = row.get("health_context", {})
         health_label = "Health: " + str(availability.get("status", "Unknown"))
@@ -4785,6 +4872,39 @@ def mlb_scanner_display_decision(row):
     return scanner_entry_decision(row)
 
 
+def render_v9_quote(item, result, index, expanded):
+    """Bind shortcuts to the full quote, never the player's first matching line."""
+    import html
+    esc = lambda s: html.escape(str(s), quote=True)
+    token = f"{item['id']}_{index}"
+    tone = {"PLAY":"play", "PASS":"pass"}.get(item["action"], "watch")
+    initials = "".join(part[0] for part in item["player"].split()[:2])
+    image = f"<img alt='' loading='lazy' src='{esc(item['image'])}'>" if item["image"] else ""
+    payout = str(item["payout"])
+    if "reduced" in payout.lower():
+        payout = "Reduced payout · Verify return"
+    game = result["snapshot"]["game"]
+    saved = any(str(leg.get("game_id")) == str(game["game_id"]) and leg.get("player") == result["player"]
+                and leg.get("line") == result["line"] and leg.get("side") == result["side"]
+                and leg.get("line_type") == result["line_type"] for leg in st.session_state.get("parlay_legs", []))
+    blocked = any("Availability:" in g or "workload unverified" in g for g in result["gates"])
+    with st.container(key=f"v9quote_{token}"):
+        st.markdown(f"<div class='v9line {tone}'><div class='research-row-avatar'><span>{esc(initials)}</span>{image}</div>"
+                    f"<div><strong>{esc(item['player'])}</strong><small>{esc(item['context'])}</small>"
+                    f"<b>{esc(item['side'])} {item['line']:g} PTS</b> <small>{esc(payout)}</small></div>"
+                    f"<div class='v9rating'><strong>{int(round(item['score']))}</strong><small>{esc(item['action'])}</small></div></div>",
+                    unsafe_allow_html=True)
+        if item["health_label"]:
+            st.caption(item["health_label"])
+        detail, save, analyze = st.columns([1.25,1,1.25])
+        detail.button("Close" if expanded else "Details", icon=":material/expand_less:" if expanded else ":material/expand_more:",
+                      key=f"v9detail_{token}", on_click=select_research_candidate, args=("nba",item["id"]),use_container_width=True)
+        save.button("Saved" if saved else "Save",icon=":material/check:" if saved else ":material/bookmark_add:",
+                    disabled=saved or blocked, key=f"v9save_{token}",on_click=nbap_save_pick,args=(result,),use_container_width=True)
+        analyze.button("Analyze", icon=":material/arrow_forward:",key=f"v9open_{token}",on_click=nbap_open_result,
+                       args=(result,),use_container_width=True)
+
+
 def render_research_board(items, key):
     """Native list/detail workspace. Selection never starts another data fetch."""
     import html
@@ -4809,8 +4929,16 @@ def render_research_board(items, key):
             if st.session_state.get(state_key) not in ids:
                 st.session_state[state_key] = None if key == "nba" else visible[0][1]["id"]
             selected = st.session_state[state_key]
-            st.markdown("<div class='research-board-labels'><span>Player / matchup</span><span>Exact line</span><span>Score</span></div>", unsafe_allow_html=True)
+            compact = key == "nba" and all("quote" in item for item in items)
+            if not compact:
+                st.markdown("<div class='research-board-labels'><span>Player / matchup</span><span>Exact line</span><span>Score</span></div>", unsafe_allow_html=True)
             for index, item in visible:
+                if compact:
+                    render_v9_quote(item, item["quote"], index, item["id"] == selected)
+                    if item["id"] == selected:
+                        detail = st.container(key="nba_inline_detail")
+                        chosen = index
+                    continue
                 tone = "play" if item["action"] == "PLAY" else "watch" if item["action"] in ("WATCH", "PAYOUT CHECK") else "pass"
                 with st.container(key=f"research_board_row_{key}_{item['id']}_{index}"):
                     player, line, score = st.columns([3, 1.2, .8])
@@ -10281,20 +10409,26 @@ def nbap_render_result(result, key):
     .nba-brief-facts strong {font-size:26px;color:var(--accent)}
     @media(max-width:600px){.nba-brief-columns{grid-template-columns:1fr;gap:12px}.nba-brief-facts{gap:8px}.nba-brief-facts strong{font-size:21px}.nba-brief-facts span{font-size:13px}}
     </style>""", unsafe_allow_html=True)
-    st.markdown(nbap_health_html(result), unsafe_allow_html=True)
     render_entry_decision(result["score"], result["action"], f"Points · {result['side']} {result['line']:g}",
                           result["probability"], result["confidence"], result["stability"], note,
                           f"70% model chance + 30% evidence = {result['base_score']}. Model action: {result['model_action']}. Entry gates: {'; '.join(result['gates']) or 'None'}.",
                           history_label=f"Last {result['sample']} regular appearances", history_value=f"{result['hits']}/{result['sample']} hit; weighted {result['raw']:.0%}",
                           evidence_label="Evidence quality", line_type_label=f"{result['line_type']} · Calibration pending",
                           decision_context=brief if brief["entry_eligibility"] != "BLOCKED" else None)
-    st.markdown(f"<div class='nba-brief-quote'>{html.escape(brief['quote_status'])} · Model {html.escape(result['model_action'])} · Entry {html.escape(brief['entry_eligibility'].lower())}<br>{html.escape(game['game_name'])} · {html.escape(hub_timestamp(game['kickoff']))}</div>", unsafe_allow_html=True)
+    st.markdown(f"<div class='nba-brief-quote'>{html.escape(brief['quote_status'])} · {html.escape(game['game_name'])} · {html.escape(hub_timestamp(game['kickoff']))}</div>", unsafe_allow_html=True)
     if result["action"] == "WATCH" and result["base_score"] > result["score"]:
         st.caption(f"Before cap: {result['base_score']}/100 · WATCH capped at {result['score']}. "
                    + "; ".join(result["entry_blockers"] or result["gates"]))
     rows = lambda values: "".join(f"<p>{html.escape(value)}</p>" for value in values)
-    st.markdown(f"<div class='nba-brief-facts'><div><span>Points</span><strong>{result['projection']:.1f}</strong></div><div><span>Minutes</span><strong>{result['projected_minutes']:.1f}</strong></div><div><span>Cushion</span><strong>{brief['cushion']:+.1f} pts</strong></div></div>", unsafe_allow_html=True)
-    st.markdown(f"<div class='nba-brief-columns'><section><h3>Supporting this direction</h3>{rows(brief['supports'])}</section><section><h3>Risks &amp; checks</h3>{rows(brief['risks'])}</section></div>", unsafe_allow_html=True)
+    st.markdown(f"<div class='nba-brief-facts'><div><span>Projection</span><strong>{result['projection']:.1f}</strong></div><div><span>Hit chance</span><strong>{result['probability']:.0%}</strong></div><div><span>Evidence</span><strong>{result['confidence']}/100</strong></div></div>", unsafe_allow_html=True)
+    st.caption(f"{result['projected_minutes']:.1f} projected minutes · {brief['cushion']:+.1f} pts cushion · {result['hits']}/{result['sample']} recent hits")
+    st.markdown(nbap_health_html(result), unsafe_allow_html=True)
+    render_recent_performance(
+        result["logs"].PTS, result["line"], result["side"], result["logs"].date, key=f"{key}_trend",
+        opponents=[("vs " if r.venue == "home" else "@ " if r.venue == "away" else "")
+                   + NBAP_TEAM_LABELS.get(str(r.opponent_id), "Opponent unavailable") for r in result["logs"].itertuples()],
+        minutes=result["logs"].MIN, stat_label="Points", date_timezone="America/New_York")
+    st.markdown(f"<div class='nba-brief-columns'><details><summary>Supporting this direction</summary>{rows(brief['supports'])}</details><details open><summary>Risks &amp; checks</summary>{rows(brief['risks'])}</details></div>", unsafe_allow_html=True)
     st.caption(f"80% model outcome range: {brief['interval']} points · Coverage not yet validated. Selected-side cushion: a positive number favors {result['side']}, not necessarily a profitable entry.")
     st.caption(f"Minutes basis: {result['role_source']} · {result['current_games']} current-team regular appearances. Analysis snapshot: {hub_timestamp(result['snapshot_at'])}.")
     st.caption("NBA model calibration pending · Entry Score is a decision index, not a win probability.")
@@ -10336,11 +10470,6 @@ def nbap_render_result(result, key):
             if row["signal"] in ("Shot profile matchup", "Shooting regression"):
                 st.markdown(f"**{row['signal']}** · {row['effect']}")
                 st.caption(row["value"])
-    render_recent_performance(
-        result["logs"].PTS, result["line"], result["side"], result["logs"].date, key=f"{key}_trend",
-        opponents=[("vs " if r.venue == "home" else "@ " if r.venue == "away" else "")
-                   + NBAP_TEAM_LABELS.get(str(r.opponent_id), "Opponent unavailable") for r in result["logs"].itertuples()],
-        minutes=result["logs"].MIN, stat_label="Points", date_timezone="America/New_York")
     with st.expander("Game logs"):
         st.dataframe(result["logs"][["date", "season", "team_id", "opponent_id", "MIN", "PTS", "FGA", "FG3A", "FTA"]], use_container_width=True, hide_index=True)
     with st.expander("Model debugger - copy report"):
@@ -10400,7 +10529,10 @@ def render_nbap_analyzer():
     if not exact:
         return
     player = exact[0]
-    render_player_identity(player["name"], f"{player.get('team', 'NBA')} · Full-game points", player.get("image", ""))
+    nba_id = str(player.get("nba_crosswalk") or "")
+    portrait = (f"https://cdn.nba.com/headshots/nba/latest/260x190/{nba_id}.png"
+                if nba_id.isascii() and nba_id.isdigit() else player.get("image", ""))
+    render_player_identity(player["name"], f"{player.get('team', 'NBA')} · Full-game points", portrait)
     if "nbap_line" not in st.session_state:
         st.session_state.nbap_line = 24.5
     with st.container(key="nbap_market_controls"):
@@ -10442,6 +10574,7 @@ def render_nbap_analyzer():
         st.session_state.pop("nbap_input_error", None)
         input_controls.empty()
         live_inputs = st.empty()
+        live_inputs.markdown("<div class='v9load' aria-hidden='true'><i></i><i></i><i></i></div>", unsafe_allow_html=True)
         try:
             with st.status("Building points analysis", expanded=False) as loading:
                 def show_inputs(bundle):
@@ -10536,6 +10669,8 @@ def nbap_scan(props, directory, direction, reduced, prepare=None, progress=None)
                     progress(.8 * (index + 1) / max(1, len(futures)))
     sources_at = time.perf_counter()
     results = []
+    preview = getattr(progress, "preview", None)
+    last_preview = None
     for index, (prop, player, game, label) in enumerate(matched):
         identity = (player["espn_id"], game["game_id"])
         snapshot = snapshots[identity]
@@ -10561,6 +10696,9 @@ def nbap_scan(props, directory, direction, reduced, prepare=None, progress=None)
                 audit.append(label + f" | {side} | EXCLUDED | {err}")
         if progress:
             progress(.8 + .2 * (index + 1) / max(1, len(matched)))
+        if preview and results and (last_preview is None or time.perf_counter() - last_preview >= .6):
+            preview(results)
+            last_preview = time.perf_counter()
     if progress:
         progress(1.0)
     return {"version": NBA_POINTS_MODEL_VERSION, "results": results, "audit": audit, "warnings": directory["warnings"],
@@ -10624,6 +10762,8 @@ def render_nbap_scanner():
 
     if requested or retry:
         show_status("Scanning NBA points", "running")
+        preview_slot = st.empty()
+        preview_slot.markdown("<div class='v9load' aria-hidden='true'><i></i><i></i><i></i></div>", unsafe_allow_html=True)
         st.session_state.pop("nbap_scan", None)
         st.session_state.pop("nbap_scan_error", None)
         stage, date_key = "Schedule and rosters", _cache_date()
@@ -10648,6 +10788,14 @@ def render_nbap_scanner():
                     label = "Loading verified player inputs" if fraction < .8 else "Evaluating exact lines and sides"
                     bar.progress(fraction, text=f"{label} ({percent}%)")
 
+            def preview_completed(results):
+                # Read-only while the slate changes; final actions bind only to the complete board.
+                top = nbap_sort_candidates([r for r in results if r["action"] != "PASS"])[:3]
+                lines = "".join(f"<div class='v9progress'><span>{escape(str(r['player']))} · {r['side']} {r['line']:g}"
+                                f" · {escape(r['line_type'].split(' - ')[0])}</span><b>{escape(r['action'])} {r['score']}</b></div>" for r in top)
+                preview_slot.markdown(f"**Live preview · {len(results)} sides evaluated**" + lines, unsafe_allow_html=True)
+
+            on_progress.preview = preview_completed
             scan = nbap_scan(props, directory, direction, reduced, progress=on_progress)
             if directory.get("provider") in ("NBA.com", "Tank01"):
                 scan["source_notice"] = directory["warnings"][0]
@@ -10668,6 +10816,7 @@ def render_nbap_scanner():
                 "failed_teams": [r["team_id"] for r in getattr(err, "roster_audit", []) if r.get("error")],
                 "report": nbap_scan_error_report(err, date_key, stage)}
         finally:
+            preview_slot.empty()
             if bar is not None:
                 bar.empty()
     failure = st.session_state.get("nbap_scan_error")
@@ -10691,17 +10840,22 @@ def render_nbap_scanner():
     show_status(f"Last scan: {scan_stamp}" if scan_stamp else "Scan complete", "complete")
     if scan["filters"] != filters:
         st.info("Filters changed. Run a fresh scan to apply them.")
-    sort_col, action_col, payout_col = st.columns([1.3, 1, 1])
+    tier = st.session_state.get("nbap_filter_tier") or "All"
+    options = ["All", "PLAY", "WATCH", "PAYOUT CHECK"]
+    for idx, (col, option) in enumerate(zip(st.columns([.7,.85,1,1.6]), options)):
+        col.button(option.title(), key=f"v9tier_{idx}", type="primary" if tier == option else "secondary",
+                   use_container_width=True, on_click=st.session_state.update, args=({"nbap_filter_tier":option},))
+    sort_col, payout_col = st.columns([1.3, 1])
     order = sort_col.selectbox("Sort results", ["Score: high to low", "Entry-ready first", "Model chance", "Projected edge"], key="nbap_scan_sort")
-    tier = action_col.selectbox("Decision", ["All", "PLAY", "WATCH", "PAYOUT CHECK"], key="nbap_filter_tier")
     payout = payout_col.selectbox("Payout", ["All", "Standard", "Reduced"], key="nbap_filter_payout")
-    show_pass = st.checkbox("Show passes for audit", key="nbap_show_pass")
+    with st.expander("Scan coverage"):
+        show_pass = st.checkbox("Show passes for audit", key="nbap_show_pass")
+        st.caption(f"{scan['captured']} quotes · {scan['matched']} verified quote matches · {len(scan['results'])} side evaluations")
     ranked = nbap_sort_candidates(scan["results"], order)
     now = pd.Timestamp.now(tz="UTC")
     active = [r for r in ranked if pd.Timestamp(r["snapshot"]["game"]["kickoff"]) > now and (show_pass or r["action"] != "PASS")]
     visible = [r for r in active if (tier == "All" or r["action"] == tier)
                and (payout == "All" or payout.lower() in str(r.get("line_type","")).lower())]
-    st.caption(f"{scan['captured']} quotes · {scan['matched']} verified quote matches · {len(scan['results'])} side evaluations · {len(visible)} displayed")
     if active and not visible:
         st.info("No matches for these filters. Choose All for decision and payout to see the full board.")
     elif not visible:
@@ -10742,7 +10896,6 @@ def render_nbap_scanner():
                     checks.append("Verify reduced payout")
                 st.caption("Why WATCH · " + " · ".join(checks or result.get("gates") or ["Review current role and availability"]))
             with st.container():
-                st.button("Open analyzer", icon=":material/arrow_forward:", key=f"nbap_open_{index}", on_click=nbap_open_result, args=(result,), use_container_width=True)
                 nbap_render_result(result, f"nbap_scan_{index}")
     with st.expander("Scanner coverage and debugger - copy report"):
         import json
@@ -11292,7 +11445,7 @@ if st.session_state.get("cfb_active_model") != CFB_MODEL_VERSION:
     for _cfb_result_key in ("cfb_scan", "cfb_result", "cfb_handoff"):
         st.session_state.pop(_cfb_result_key, None)
     st.session_state.cfb_active_model = CFB_MODEL_VERSION
-for _nbap_key in ("nbap_player", "nbap_line", "nbap_side", "nbap_game", "nbap_market", "nbap_scan_side", "nbap_scan_reduced", "nbap_show_pass", "nbap_scan_sort", "nbap_filter_tier", "nbap_filter_payout"):
+for _nbap_key in ("nbap_player", "nbap_line", "nbap_side", "nbap_game", "nbap_market", "nbap_scan_side", "nbap_scan_reduced", "nbap_show_pass", "nbap_scan_sort", "nbap_filter_tier", "nbap_filter_payout", "research_search_nba"):
     if _nbap_key in st.session_state:
         st.session_state[_nbap_key] = st.session_state[_nbap_key]
 if st.session_state.get("nbap_active_model") != NBA_POINTS_MODEL_VERSION:
@@ -11622,7 +11775,7 @@ def render_workspace_scroll_memory():
         d.addEventListener('pointerdown',e=>{
           state.until=0;
           const button=e.target.closest('button');
-          if(button && (button.closest('.st-key-workspace_navigation,.st-key-workspace_sport_switcher') || /Open analyzer|Back to Edge|Analyze$/.test(button.innerText))) {
+          if(button && (button.closest('.st-key-workspace_navigation,.st-key-workspace_sport_switcher,[class*="st-key-v9open_"]') || /Open analyzer|Back to Edge|Analyze$/.test(button.innerText))) {
             try {w.sessionStorage.setItem(state.prefix+state.route,String(position()));} catch(e) {}
             state.freeze=true;
           }
@@ -11639,7 +11792,8 @@ def render_workspace_scroll_memory():
         w.requestAnimationFrame(apply);w.setTimeout(()=>observer.disconnect(),1250);
         return true;
       };
-      if(state.route!==route) {state.route=route;state.prefix=prefix;state.freeze=false;if(restore)state.restore();}
+      state.freeze=false;
+      if(state.route!==route) {state.route=route;state.prefix=prefix;if(restore)state.restore();}
     })();
     </script>""".replace("ROUTE", route).replace("PREFIX", prefix).replace("RESTORE", restore), height=0, width=0)
 
@@ -11686,7 +11840,7 @@ def render_workspace_shell():
                         f"<strong>{titles.get(view, 'Daily desk')}</strong></div>", unsafe_allow_html=True)
         with tools:
             with st.popover("", icon=":material/settings:", help="Settings and help"):
-                st.subheader("Workspace settings")
+                st.subheader("PropIQ v9 · Settings")
                 st.button("Refresh cached data", key="workspace_refresh_cache", icon=":material/refresh:", on_click=st.cache_data.clear, use_container_width=True)
                 st.button("MLB workspace · Offseason", key="settings_mlb", icon=":material/sports_baseball:", on_click=navigate_to_sport, args=("mlb", "workspace-top"), use_container_width=True)
                 with st.expander("Score guide"):
@@ -11729,6 +11883,9 @@ def navigate_to_view(view: str, target: str = "workspace-top") -> None:
             analyzer_sport = "nba"
         st.session_state.active_sport = analyzer_sport
     elif view == "edge":
+        if st.session_state.get("edge_return_available") and st.session_state.get("active_view") == "analyze":
+            target = "edge-scanner-controls"
+            st.session_state.edge_return_available = False
         if current_sport in _ANALYZER_SPORTS:
             st.session_state.last_analyzer_sport = current_sport
         if current_sport in ("mlb", "nfl", "cfb", "nba"):
@@ -20303,8 +20460,10 @@ def render_runtime_diagnostics() -> None:
         )
 
 
-st.markdown("<div id='workspace-top'></div>", unsafe_allow_html=True)
-render_workspace_shell()
+_mobile_view = st.query_params.get("mobile") == "1" and os.path.isfile(os.path.join(os.path.dirname(__file__), "mobile", "index.html"))
+if not _mobile_view:
+    st.markdown("<div id='workspace-top'></div>", unsafe_allow_html=True)
+    render_workspace_shell()
 
 @st.cache_data(ttl=60, show_spinner=False)
 def fetch_live_data() -> dict:
@@ -21004,6 +21163,81 @@ def fetch_all_pp_props(sport_filter: str = "Both") -> list:
 
 
 # ─────────────────────────────────────────────
+def mobile_points_row(result):
+    game = result["snapshot"]["game"]
+    row = {key: result[key] for key in ("player", "label", "side", "line", "line_type", "action",
+            "score", "projection", "probability", "confidence", "projected_minutes", "gates", "flags", "snapshot_at")}
+    row.update(game=game["game_name"], gid=str(game["game_id"]), tip=game["kickoff"],
+               points=[int(p) for p in result["logs"].PTS.head(10)][::-1],
+               trace=result["trace"], version=result["version"])
+    import json
+    return json.loads(json.dumps(row, default=str, allow_nan=False))
+
+
+def mobile_points_request(request):
+    today = _cache_date()
+    directory = nbap_active_directory(today)
+    games = [g for g in directory["games"] if pd.Timestamp(g["kickoff"]) > pd.Timestamp.now(tz="UTC")]
+    if request["kind"] == "directory":
+        return dict(players=[dict(label=p["label"], name=p["name"], team=str(p["team_id"]))
+                             for p in directory["players"]],
+                    games=[dict(gid=str(g["game_id"]), team=str(g["team_id"]), name=g["game_name"],
+                                tip=str(g["kickoff"])) for g in games])
+    if request["kind"] == "scan":
+        scan = nbap_scan(fetch_all_pp_props("NBA"), directory, "Both sides", True)
+        results = scan["results"]
+        source = "edge_scanner"
+    elif request["kind"] == "analyze":
+        player, = [p for p in directory["players"] if p["label"] == request["label"]]
+        game, = [g for g in games if g["team_id"] == player["team_id"] and str(g["game_id"]) == request["gid"]]
+        bundle = nbap_load_sources(player, game, today)
+        snapshot = nbap_snapshot_from_sources(player, game, bundle)
+        if pd.Timestamp(game["kickoff"]) <= pd.Timestamp.now(tz="UTC"):
+            raise ValueError("Game started")
+        results = [nbap_model(snapshot, "Points", float(request["line"]), request["side"])]
+        source = "individual_analyzer"
+    else:
+        raise ValueError("Unknown mobile task")
+    rows = [mobile_points_row(r) for r in results]
+    try:
+        captured = nbap_capture(results, source) if results else 0
+    except Exception:
+        captured = 0
+    return dict(rows=rows, captured=bool(captured))
+
+
+def render_mobile_points():
+    import streamlit.components.v1 as components
+    from pathlib import Path
+    import logging
+    component = components.declare_component("propiq_mobile", path=str(Path(__file__).parent / "mobile"))
+    st.markdown("""<style>
+    [data-testid="stMain"] {height:100dvh!important;overflow:hidden!important}
+    .block-container:has(.st-key-mobile_root) {padding:0!important;margin:0!important;max-width:none!important}
+    .st-key-mobile_root {position:fixed!important;inset:0!important;z-index:9999;background:#0b1016}
+    .st-key-mobile_root iframe {display:block;width:100%!important;height:100dvh!important;border:0}
+    </style>""", unsafe_allow_html=True)
+    response = st.session_state.get("mobile_reply", {})
+    with st.container(key="mobile_root"):
+        request = component(reply=response, art=hub_court_art(), version=NBA_POINTS_MODEL_VERSION,
+                            key="mobile_basketball", default=None)
+    if isinstance(request, dict) and request.get("id") and request["id"] != response.get("id"):
+        reply = dict(id=request["id"], kind=request.get("kind"))
+        try:
+            reply.update(mobile_points_request(request))
+        except Exception:
+            logging.exception("NBA mobile request failed")
+            reply["error"] = {"scan":"Could not verify the slate. Retry the scan.",
+                              "directory":"Schedule or roster unavailable. Retry loading.",
+                              "analyze":"Could not verify the game or player data. Refresh the schedule and retry."}.get(request.get("kind"), "Request unavailable.")
+        st.session_state.mobile_reply = reply
+        st.rerun()
+
+
+if _mobile_view:
+    render_mobile_points()
+    st.stop()
+
 # Product workspace navigation
 # ─────────────────────────────────────────────
 _active_view = str(st.session_state.get("active_view", "analyze")).lower()
