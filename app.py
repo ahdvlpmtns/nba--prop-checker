@@ -4583,6 +4583,12 @@ button:focus-visible,summary:focus-visible {outline:2px solid var(--accent)!impo
 .v9load i:first-child {width:46%;height:24px}.v9load i:last-child {width:72%}
 .v9progress {display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid var(--border);font-size:14px}
 .v9progress b {color:var(--ice)}
+.st-key-desk_quick button {background:#173933!important;border:1px solid #32655d!important;min-height:48px!important}
+.st-key-desk_quick button p {color:var(--accent)!important}
+.st-key-hub_workspace :is([class*="st-key-desk_top_"],[class*="st-key-desk_recent_"]) button {justify-content:flex-start!important;text-align:left!important;padding:12px!important;min-height:52px!important}
+.st-key-hub_workspace :is([class*="st-key-desk_top_"],[class*="st-key-desk_recent_"]) button p {white-space:normal!important;overflow-wrap:anywhere;line-height:1.45!important;text-align:left!important;font-size:14px!important}
+.v9moves {padding:11px 0;border-bottom:1px solid var(--border);font-size:15px;font-variant-numeric:tabular-nums}
+.v9moves span {display:block;color:var(--ice);font-size:14px;margin-top:4px}
 [data-testid="stHorizontalBlock"]:has(.st-key-v9tier_0) {display:grid!important;grid-template-columns:.7fr .85fr 1fr 1.6fr!important;gap:4px!important;width:100%!important}
 [data-testid="stHorizontalBlock"]:has(.st-key-v9tier_0) [data-testid="stColumn"] {width:100%!important;min-width:0!important;grid-column:auto!important}
 [class*="st-key-v9tier_"] button {padding:5px 2px!important;border-radius:6px!important;min-height:44px!important;min-width:0!important}
@@ -10052,7 +10058,8 @@ def nbap_watch_snapshot(result):
                 verified=bool(result["line_verified"]), score=int(result["score"]), action=result["action"],
                 status=result.get("participation_label") or availability.get("status") or "Unknown",
                 restriction=bool(result.get("health_context", {}).get("restriction")),
-                at=str(result["snapshot_at"]), version=result["version"])
+                at=str(result["snapshot_at"]), version=result["version"],
+                projection=result.get("projection"), injury=availability.get("injury") or "")
 
 
 def nbap_watch_id(item):
@@ -10308,6 +10315,67 @@ def nbap_value_return(row, multiplier, conditional):
     return fair, joint*multiplier-1 if multiplier is not None and multiplier >= 1 else None
 
 
+def nbap_line_moves(ledger, now):
+    """Compare verified, pregame points ladders, not adjacent alternate quotes."""
+    groups = {}
+    for row in ledger:
+        if (row.get("sport") != "NBA" or row.get("market") != "Points"
+                or row.get("source") != "edge_scanner" or row.get("line_verified") is not True
+                or row.get("slate_source") != "live" or not row.get("player_id") or not row.get("event_id")
+                or row.get("side") not in ("Over", "Under") or row.get("odds_type") not in ("standard", "goblin")):
+            continue
+        try:
+            tip, at = pd.Timestamp(row["game_datetime"]), pd.Timestamp(row["created_at"])
+            line = float(row["line"])
+            if not (at <= now < tip and 0 <= line <= 100):
+                continue
+        except (ValueError, TypeError, KeyError, OverflowError):
+            continue
+        reduced = row["odds_type"] == "goblin"
+        if reduced != bool(row.get("is_reduced")):
+            continue
+        identity = (str(row["player_id"]), str(row["event_id"]), row["side"],
+                    "Reduced" if reduced else "Standard")
+        group = groups.setdefault(identity, {"player":row["player"], "observations":{}})
+        group["observations"].setdefault(at, set()).add(line)
+    for (_, _, side, payout), group in groups.items():
+        observations = group.pop("observations")
+        first, last = min(observations), max(observations)
+        best = min if side == "Over" else max
+        delta = best(observations[last]) - best(observations[first])
+        group.update(first=first, last=last, start=sorted(observations[first]), end=sorted(observations[last]),
+                     count=len(observations), side=side, payout=payout, delta=delta,
+                     benefit=-delta if side == "Over" else delta)
+    return groups
+
+
+def nbap_move_text(move):
+    def span(values):
+        return f"{values[0]:g}" if len(values)==1 else f"{values[0]:g}–{values[-1]:g}"
+    if move["count"] < 2:
+        return f"First seen {span(move['start'])} · waiting for a second verified scan"
+    change = move["benefit"]
+    note = ("Easier" if change > 0 else "Harder") + f" by {abs(change):g} pts" if change else "Same best line"
+    return f"{span(move['start'])} → {span(move['end'])} · {note}"
+
+
+def nbap_stress_rows(result):
+    """Vary one assumption at a time and reprice the original side, including push mass."""
+    mean, minutes = result["projection"], result["projected_minutes"]
+    rows = []
+    for label, mins, rate in (("Current model", minutes, 1), ("3 fewer minutes", max(0.,minutes-3), 1),
+                              ("Scoring rate −10%", minutes, .9), ("Scoring rate +10%", minutes, 1.1),
+                              ("3 fewer min & −10%", max(0.,minutes-3), .9)):
+        points = mean * rate * (mins/minutes if minutes else 1.)
+        if not rows:
+            chance, push = result["probability"], result["push"]
+        else:
+            law = nbap_points_distribution(points, result["sigma"], result["line"])
+            chance, push = law[result["side"].lower()], law["push"]
+        rows.append(dict(label=label, projection=points, chance=chance, push=push))
+    return rows
+
+
 def nbap_render_value(result, key):
     import hashlib
     snap = result["snapshot"]
@@ -10318,6 +10386,20 @@ def nbap_render_value(result, key):
     if pd.Timestamp(snap["game"]["kickoff"]) <= pd.Timestamp.now(tz="UTC"):
         st.caption("Game started · Pregame comparison closed.")
         return
+    with st.expander("Line movement · NBA points"):
+        if st.button("Load scan history", key=f"{key}_history_{token}", icon=":material/history:"):
+            load_model_predictions(force=True)
+        moves = nbap_line_moves(state.get("model_predictions", []), pd.Timestamp.now(tz="UTC"))
+        seen = False
+        for payout in ("Standard", "Reduced"):
+            move = moves.get((str(identity[0]),str(identity[1]),result["side"],payout))
+            if move:
+                seen = True
+                st.write(f"{payout} · {result['side']} · {nbap_move_text(move)}")
+                st.caption(f"{move['count']} scans · First seen {hub_timestamp(move['first'])} · Last seen {hub_timestamp(move['last'])}")
+        if not seen:
+            st.caption("No verified scans loaded for this player, game and side.")
+        st.caption("Ranges include alternate lines. Compares the lowest Over or highest Under within each payout type, not the payout itself. Manual and cached lines excluded.")
     data = state.get("nba_value_data", {})
     opened = data.get("token") == token
     if st.button("Refresh lines" if opened else "Compare points lines", icon=":material/compare_arrows:",
@@ -10434,6 +10516,15 @@ def nbap_render_result(result, key):
     st.caption("NBA model calibration pending · Entry Score is a decision index, not a win probability.")
     if result.get("absence_note"):
         st.caption(result["absence_note"])
+    with st.expander("Projection stress test"):
+        scenarios = nbap_stress_rows(result)
+        st.caption(f"Points {result['side']} {result['line']:g} · Same line and scoring model. These scenarios do not change the verdict.")
+        for row in scenarios:
+            push = f" · Push {row['push']:.1%}" if row["push"] else ""
+            st.markdown(f"<div class='v9progress'><span>{html.escape(row['label'])}<br>{row['projection']:.1f} pts{push}</span>"
+                        f"<b>{row['chance']:.1%}</b></div>", unsafe_allow_html=True)
+        worst = min(scenarios, key=lambda r:r["chance"])
+        st.caption(f"Lowest tested chance: {worst['chance']:.1%} · {worst['label']}. Rate means points per minute, not field-goal percentage. These are not confidence bounds.")
     nbap_render_value(result, key)
     item = nbap_watch_snapshot(result)
     watching = nbap_watch_id(item) in st.session_state.get("nba_watch", {})
@@ -10590,6 +10681,8 @@ def render_nbap_analyzer():
                 loading.update(label="Applying the points model and evidence gates")
                 result = nbap_model(snapshot, "Points", line, side, handoff.get("line_type", "Manual line - verify market and payout") if same else "Manual line - verify market and payout", handoff.get("line_verified", False) if same else False)
                 st.session_state.nbap_result = (request, result)
+                recent = st.session_state.get("nba_recent", [])
+                st.session_state.nba_recent = [result] + [r for r in recent if r["label"] != result["label"]][:4]
                 nbap_capture([result], "individual_analyzer")
                 loading.update(label="Points analysis ready", state="complete")
         except Exception as err:
@@ -10754,6 +10847,7 @@ def render_nbap_scanner():
     filters = (direction, reduced)
     requested = st.button("Scan NBA points", key="nbap_scan_button", type="primary", use_container_width=True)
     retry = st.session_state.pop("nbap_scan_retry", False)
+    requested = st.session_state.pop("nba_quick_scan", False) or requested
     status = st.empty()
     capture_started = None
 
@@ -11297,6 +11391,119 @@ def hub_court_art():
     return base64.b64encode(out.getvalue()).decode("ascii")
 
 
+def hub_quick_scan():
+    st.session_state.nba_quick_scan = True
+    st.session_state.nbap_filter_tier = "All"
+    st.session_state.nbap_filter_payout = "All"
+    st.session_state.research_search_nba = None
+    hub_open_workspace("nba", "edge")
+
+
+def hub_revisit(result):
+    # Reopen the original side and line without transferring old verification to a new quote.
+    st.session_state.nbap_jump = dict(player=result["player"], label=result["label"], line=result["line"],
+                                      side=result["side"], game_id=result["snapshot"]["game"]["game_id"])
+    st.session_state.edge_return_available = False
+    hub_open_workspace("nba", "analyze")
+
+
+def hub_personal_board(scan, watch, today):
+    import html
+    state = st.session_state
+    now = pd.Timestamp.now(tz="UTC")
+    def heading(title, note):
+        st.markdown(f"<div class='desk-section-title'><h2>{title}</h2><span>{html.escape(note)}</span></div>",unsafe_allow_html=True)
+
+    st.button("Quick scan · NBA points", key="desk_quick", icon=":material/radar:",
+              on_click=hub_quick_scan, use_container_width=True, help="Uses your current side and payout settings")
+    rows = scan.get("results", [])
+    upcoming = [r for r in rows if r.get("snapshot", {}).get("game", {}).get("kickoff")
+                and pd.Timestamp(r["snapshot"]["game"]["kickoff"]) > now]
+    if scan.get("generated"):
+        heading("Top of the board", "Today · Last scan")
+        selected = set()
+        for r in sorted(upcoming, key=lambda row: -row["score"]):
+            game = r["snapshot"]["game"]
+            identity = (game["game_id"], r["label"])
+            if (identity in selected or r["action"] == "PASS" or not r["line_verified"]
+                    or pd.Timestamp(game["kickoff"]).tz_convert("America/New_York").date() != today.date()):
+                continue
+            selected.add(identity)
+            payout = "Reduced" if "reduced" in r["line_type"].lower() else "Standard"
+            st.button(f"{r['score']} · {r['action']} · {r['player']}  /  {r['side']} {r['line']:g} pts · {payout}",
+                      key=f"desk_top_{len(selected)}", icon=":material/arrow_outward:", use_container_width=True,
+                      on_click=nbap_open_result, args=(r,))
+            if len(selected) == 3:
+                break
+        if not selected:
+            st.caption("No upcoming, verified non-pass quotes for today in the last scan.")
+
+    recent = [r for r in state.get("nba_recent", []) if pd.Timestamp(r["snapshot"]["game"]["kickoff"]) > now]
+    if recent:
+        heading("Recently analyzed", "This session")
+        for i,r in enumerate(recent):
+            st.button(f"{r['player']} · {r['side']} {r['line']:g} pts · {r['snapshot']['game']['game_name']}",
+                      icon=":material/history:", key=f"desk_recent_{i}", on_click=hub_revisit, args=(r,),use_container_width=True)
+
+    if watch:
+        with st.expander("Watchlist · Role and injury changes"):
+            if st.button("Refresh saved players", icon=":material/refresh:", key="desk_refresh_watch"):
+                try:
+                    with st.spinner("Checking upcoming saved lines..."):
+                        nbap_watch_refresh()
+                except Exception:
+                    st.warning("Refresh unavailable. Prior snapshots retained.")
+            for saved in watch.values():
+                old = saved["original"]
+                if pd.Timestamp(old["kickoff"]) <= now:
+                    continue
+                latest = saved.get("latest") or old
+                st.write(f"{old['player']} · {latest['side']} {latest['line']:g} pts · {latest['payout']}")
+                status = str(latest.get("status") or "Unknown")
+                if old.get("status") and old["status"] != status:
+                    status = f"{old['status']} → {status}"
+                if latest.get("injury"):
+                    status += f" · {latest['injury']}"
+                if latest.get("restriction"):
+                    status += " · Minutes restriction"
+                projection = latest.get("projection")
+                if projection is not None:
+                    status += f" · Projected {projection:.1f} pts"
+                st.caption(f"{status} · {saved.get('status','Saved')} · Snapshot {hub_timestamp(latest['at'])}")
+
+    if not state.get("model_predictions"):
+        if not st.button("Load line movement & 7-day results", key="desk_load_history", icon=":material/history:", use_container_width=True):
+            return
+        load_model_predictions(force=True)
+    with st.expander("Line movement & 7-day results", expanded=bool(state.get("desk_load_history"))):
+        if st.button("Refresh history", key="desk_history", icon=":material/refresh:"):
+            load_model_predictions(force=True)
+        ledger = state.get("model_predictions") or []
+        if not ledger:
+            st.caption("Refresh history to load previous scans and settled results.")
+            return
+        moves = nbap_line_moves(ledger, now)
+        changes = sorted((m for m in moves.values() if m["delta"]),key=lambda m:-abs(m["delta"]))
+        for m in changes[:6]:
+            st.markdown(f"<div class='v9moves'><strong>{html.escape(m['player'])}</strong> · {m['side']} · {m['payout']}"
+                        f"<span>{nbap_move_text(m)} · {hub_timestamp(m['last'])}</span></div>",unsafe_allow_html=True)
+        if not changes:
+            st.caption("No changes in comparable verified upcoming lines.")
+        st.caption("First vs last seen in loaded scans. Lowest Over or highest Under within each payout type. Easier does not mean higher return.")
+        cutoff = today - pd.DateOffset(days=6)
+        week = [r for r in ledger if r.get("sport") == "NBA" and r.get("market") == "Points"
+                and cutoff <= pd.to_datetime(r.get("game_datetime") or "", utc=True, errors="coerce") <= now]
+        audit = _learning_nba_validation(week, NBA_POINTS_MODEL_VERSION, "edge_scanner")
+        outcomes = audit["rows"]
+        if outcomes:
+            hits = sum(r["actual"] for r in outcomes)
+            st.write(f"NBA points · {int(hits)}/{len(outcomes)} hit ({hits/len(outcomes):.1%})")
+            st.caption(f"Average model chance {sum(r['prob'] for r in outcomes)/len(outcomes):.1%} · {audit['pending']} pending")
+        else:
+            st.caption("No verified final results loaded for this model in the last seven days.")
+        st.caption("Loaded scanner decisions, including passes. Current model only · By game date ET · Not personal returns.")
+
+
 def render_sports_hub():
     import html
     esc = lambda value: html.escape(str(value), quote=True)
@@ -11322,6 +11529,7 @@ def render_sports_hub():
         counts = "".join(f"<div><b>{n}</b>{label}</div>" for label,n in metrics)
         st.markdown(f"<div class='desk-stats'><span>Last NBA scan<br>{esc(hub_timestamp(scan['generated']))}</span>{counts}</div>", unsafe_allow_html=True)
     watch = st.session_state.get("nba_watch", {})
+    hub_personal_board(scan, watch, today)
     if watch:
         now = pd.Timestamp.now(tz="UTC")
         upcoming = [s for s in watch.values() if pd.Timestamp(s["original"]["kickoff"]) > now]
