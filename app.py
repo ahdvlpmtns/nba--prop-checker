@@ -3981,12 +3981,12 @@ div[data-testid="stHorizontalBlock"]:has(.stat-card) > div[data-testid="stColumn
 
 /* PropIQ Workspace: shared theme and responsive app shell. */
 :root {
-  --bg:#0c0e11; --bg2:#171b20; --bg3:#222831; --bg4:#343e4a; --ice:#a4d4ff;
+  --bg:#090b0e; --bg2:#14181d; --bg3:#20262c; --bg4:#303941; --ice:#9dcfff;
   --surface:var(--bg2); --surface2:var(--bg3); --surface-0:var(--bg);
   --surface-1:var(--bg2); --surface-2:var(--bg3); --surface-3:var(--bg4);
   --text:#f6f8fa; --text2:#cad2dc; --text3:#9ba9b9;
-  --accent:#66f1cd; --accent2:#4ddac6; --accent3:#baffee; --football:#a6bfff;
-  --green:#67eed1; --yellow:#ffac91; --red:#ff919b; --orange:#ffac91;
+  --accent:#53f6c3; --accent2:#39d9ae; --accent3:#baffee; --football:#a6bfff;
+  --green:#53f6c3; --yellow:#fa9b90; --red:#ff919b; --orange:#fa9b90;
   --border:#293038; --border2:#424e5d; --line-soft:var(--border); --line-strong:var(--border2);
   --accent-glow:transparent; --r-xs:4px; --r-sm:6px; --r-md:8px; --r-lg:8px; --r-xl:8px;
   --font-display:'Plus Jakarta Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; --font-body:'DM Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
@@ -4546,7 +4546,7 @@ button:focus-visible,summary:focus-visible {outline:2px solid var(--accent)!impo
   .st-key-brand_home button p {font-size:21px!important}
 }
 /* v9: navigation, quote actions and forecast hierarchy */
-.st-key-brand_home button p:after {content:"v9.2";font:600 11px var(--font-mono);vertical-align:super;margin-left:5px;color:var(--accent)}
+.st-key-brand_home button p:after {content:"v10";font:600 12px var(--font-mono);vertical-align:super;margin-left:6px;color:var(--accent)}
 .st-key-workspace_header {border-bottom:1px solid var(--border);margin-bottom:4px}
 .st-key-workspace_navigation {background:#181d22f7!important}
 .st-key-workspace_navigation button {position:relative;transition:color .16s, background .16s}
@@ -4630,6 +4630,80 @@ div[class*="st-key-v9open_"] button p {color:var(--accent)!important}
   [class*="st-key-v9tier_"] button p {font-size:12px!important}
   .st-key-workspace_navigation button p {font-size:11px!important;white-space:normal!important}
 }
+/* v10: matchup, decision and comparison surfaces */
+.research-identity.v10profile {padding:12px 14px!important;border:0;border-radius:8px;background:linear-gradient(105deg,var(--team-tint),var(--bg2) 76%)!important;gap:16px}
+.v10profile .research-avatar {flex:0 0 98px;width:98px!important;height:98px!important;border:0;border-radius:8px!important}
+.v10profile .research-avatar img {background:var(--team-tint);object-position:center top}
+.v10profile strong {font-size:28px!important}
+.v10match {display:flex!important;gap:7px;align-items:center;flex-wrap:wrap;font-weight:600}
+.v10match img {width:25px;height:25px;object-fit:contain}
+.v10meter {background:#ffffff17;height:5px;margin:14px 8% 2px;border-radius:3px;overflow:hidden}
+.v10meter i {display:block;height:100%;background:var(--verdict);border-radius:inherit}
+.unified-decision-card {background:var(--bg2)!important;border-top:1px solid var(--border)!important;border-left:3px solid var(--verdict)!important;border-radius:8px!important;overflow:hidden}
+.unified-decision-card .unified-decision-score {display:flex;flex-direction:column;justify-content:center}
+.unified-decision-card .unified-decision-label {font-size:13px!important;letter-spacing:0!important;text-transform:none!important}
+.unified-decision-card .unified-decision-number,.unified-decision-card .unified-decision-action {color:var(--verdict)!important;letter-spacing:0!important}
+.unified-decision-card .unified-decision-direction {font-size:17px!important;line-height:1.35!important}
+.unified-decision-card .unified-decision-note,.unified-decision-card .unified-decision-meta {font-size:14px!important;line-height:1.45!important}
+.st-key-v10_filters {position:sticky!important;top:0;z-index:27;background:var(--bg);padding:8px 0!important;border-bottom:1px solid var(--border);gap:5px!important}
+@media(min-width:769px) and (max-width:1199px){.st-key-v10_filters{top:58px}}
+@media(max-height:540px){.st-key-v10_filters{position:static!important}}
+div[class*="st-key-v9quote_"] {scroll-margin-top:150px;padding:18px 0!important;gap:7px!important}
+div[class*="st-key-v9quote_"] [data-testid="stCaptionContainer"] p {font-size:14px!important;line-height:1.35!important}
+.v9line {grid-template-columns:68px minmax(0,1fr) 84px;gap:14px}
+.v9line .research-row-avatar {width:68px!important;height:68px!important;border:0;background:var(--bg3);border-radius:8px}
+.v9line .research-row-avatar img {object-fit:cover!important;object-position:center top}
+.v9line .v9rating strong {display:block;font-size:36px;line-height:1.1;font-variant-numeric:tabular-nums}
+.v9line .v9rating small {overflow-wrap:anywhere}
+.v9line .v10payout {font-weight:650;color:var(--accent)}
+.v9line .v10payout.reduced {color:var(--orange)}
+.v10numbers {display:grid;grid-template-columns:1fr 1.2fr .85fr 1fr;align-items:center;gap:10px;background:var(--bg2);padding:12px 14px;border-radius:8px;margin-top:12px;font-variant-numeric:tabular-nums}
+.v10numbers span {display:block;color:var(--text2);font-size:13px;line-height:1.35}
+.v10numbers b {display:block;color:var(--text);font:700 21px/1.4 var(--font-display)}
+.v10numbers div:first-child b {color:var(--ice)}
+.v10numbers small {font-size:13px;color:var(--text3)}
+.v10spark {display:flex;align-items:flex-end;gap:3px;height:28px;margin-top:4px}
+.v10spark i {flex:1;max-width:10px;border-radius:2px 2px 0 0}
+.v10legend {display:flex;flex-wrap:wrap;gap:8px 16px;font-size:14px;color:var(--text2);margin:4px 0}
+.v10scroll {overflow-x:auto;max-width:100%;direction:rtl;overscroll-behavior-x:contain}
+.v10plot {direction:ltr;position:relative;display:flex;align-items:stretch;height:188px;margin:16px 0 78px;background:repeating-linear-gradient(to top,var(--border) 0 1px,transparent 1px 25%);isolation:isolate}
+.v10plot details {display:block;flex:1;min-width:0;position:static!important;border:0!important;padding:0!important;background:none!important}
+.v10plot summary {list-style:none;display:flex!important;position:relative;align-items:flex-end;justify-content:center;height:100%;cursor:pointer;padding:0!important}
+.v10plot summary::-webkit-details-marker {display:none}
+.v10plot summary:after,.v10plot summary:before {display:none!important}
+.v10plot summary i {display:block;width:68%;max-width:52px;border-radius:5px 5px 0 0;position:relative;min-height:3px}
+.v10plot summary b {position:absolute;bottom:100%;left:50%;transform:translateX(-50%);font:600 13px/1.6 var(--font-mono);color:var(--text);text-shadow:0 0 3px var(--bg);z-index:3}
+.v10plot details[open] summary,.v10plot summary:hover {background:#ffffff12}
+.v10plot details[open] summary i {outline:2px solid white}
+.v10plot .rule {position:absolute;left:0;right:0;border-top:2px dashed var(--ice);pointer-events:none;z-index:2}
+.v10plot .posted {border-top:1px solid #eef2fa}
+.v10plot .readout {position:absolute;top:calc(100% + 26px);left:0;right:0;color:var(--text);font-size:14px;line-height:1.45}
+.v10plot .readout span {position:sticky;display:block;left:0;right:0;width:min(100%,260px)}
+.v10plot:has(details[open]) .latest {display:none}
+.v10dates {position:absolute;top:100%;width:100%;display:flex;justify-content:space-between;font-size:12px;color:var(--text3)}
+.st-key-workspace_navigation button[kind="primary"] {background:#53f6c314!important}
+.st-key-workspace_navigation button[kind="primary"]:after {width:28px}
+.st-key-workspace_navigation button:active,div[class*="st-key-v9quote_"] button:active {transform:scale(.98)}
+@media(max-width:768px){
+ .st-key-workspace_navigation {background:#12161afa!important;border-color:var(--border2)!important}
+ .st-key-workspace_navigation button[kind="primary"] {border-radius:12px!important}
+ .st-key-analyzer_sport_navigation button,div[class*="st-key-v9quote_"] button {min-height:44px!important}
+ .st-key-v10_filters {top:0}
+ .research-identity.v10profile {padding:10px!important;gap:12px}
+ .v10profile .research-avatar {flex-basis:74px;width:74px!important;height:74px!important}
+ .v10profile strong {font-size:21px!important}
+ .v9line {grid-template-columns:54px minmax(0,1fr) 66px;gap:9px}
+ .v9line .research-row-avatar {width:54px!important;height:54px!important}
+ .v9line .v9rating strong {font-size:30px}
+ .v10numbers {grid-template-columns:1fr 1fr 1fr;gap:8px;padding:10px}
+ .v10numbers b {font-size:18px}
+ .v10numbers>div:last-child {grid-column:1/-1;display:flex;align-items:center;gap:12px}
+ .v10spark {flex:1;height:19px;margin:0}
+ .v10spark i {max-width:22px}
+ .unified-decision-card .unified-decision-action {font-size:20px!important}
+ .unified-decision-card .unified-decision-direction {font-size:15px!important}
+ .v10plot summary b {font-size:11px}
+}
 @media(prefers-reduced-motion:reduce) {* {animation:none !important;scroll-behavior:auto !important;transition:none !important;}}
 @media(max-width:360px) {
   .st-key-nbap_market_controls [data-testid="stNumberInput"] button {width:32px !important;min-width:32px !important;padding:0 !important;}
@@ -4666,9 +4740,19 @@ def render_player_identity(name, context, image=""):
                          ("LAL SAC PHX UTA UTAH", "#382d53"), ("NY NYK OKC ORL GS GSW PHI LAC DEN DET IND MEM WAS WSH", "#193c60")]:
         if str(team).upper() in codes.split():
             tint = color
+    match = ""
+    match_text = str(context).partition(" · Full-game points · ")[2]
+    if match_text.startswith(("@ ", "vs ")):
+        venue, opponent = match_text.split(" ", 1)
+        opponent = opponent.upper()
+        code = {"NYK":"NY","GSW":"GS","NOP":"NO","SAS":"SA","UTA":"UTAH","WSH":"WAS","PHO":"PHX"}.get(opponent,opponent)
+        logo = (f"<img alt='' src='https://a.espncdn.com/i/teamlogos/nba/500/{code.lower()}.png'>"
+                if code.isascii() and code.isalpha() and 2<=len(code)<=4 else "")
+        match = f"<span class='v10match'>{escape(team)} {venue} {logo}{escape(opponent)} · Points</span>"
+    profile = " v10profile" if match else ""
     st.markdown(
-        f"<div class='research-identity' style='--team-tint:{tint}'><div class='research-avatar'><span>{escape(initials)}</span>{media}</div>"
-        f"<div><strong>{escape(name)}</strong><span>{escape(context)}</span></div></div>",
+        f"<div class='research-identity{profile}' style='--team-tint:{tint}'><div class='research-avatar'><span>{escape(initials)}</span>{media}</div>"
+        f"<div><strong>{escape(name)}</strong>{match or '<span>'+escape(context)+'</span>'}</div></div>",
         unsafe_allow_html=True,
     )
 
@@ -4698,7 +4782,7 @@ def scanner_candidate_heading(player, market, side, line, score, action, context
 
 
 def render_recent_performance(values, line, side, dates=None, key=None,
-                              opponents=None, minutes=None, stat_label="", date_timezone=None, window=10):
+                              opponents=None, minutes=None, stat_label="", date_timezone=None, window=10, projection=None):
     """Historical context only; this chart does not feed any model calculation."""
     from html import escape
     import math
@@ -4734,6 +4818,26 @@ def render_recent_performance(values, line, side, dates=None, key=None,
     colors = ["#d8e0e9" if push else "#79b8ff" if hit else "#738194" for hit, push in zip(hits, pushes)]
     n_hits, n_pushes = int(hits.sum()), int(pushes.sum())
     n_misses = len(frame) - n_hits - n_pushes
+    if projection is not None:
+        ceiling = max(1.,float(frame.value.max()),line,float(projection))*1.18
+        group = escape(str(key),quote=True)
+        bars = []
+        for row in frame.itertuples():
+            color = {"Hit":"var(--accent)","Miss":"var(--orange)","Push":"var(--ice)"}[row.outcome]
+            text = f"{row.date} · {row.opponent} · {row.value:g} PTS · {row.minutes} · {row.outcome}"
+            label = f"<b>{row.value:g}</b>" if len(frame)<=15 else ""
+            bars.append(f"<details name='{group}'><summary aria-label='{text}'><i style='height:{100*row.value/ceiling:.2f}%;background:{color}'>{label}</i></summary><div class='readout'><span>{text}</span></div></details>")
+        ticks = sorted({round(i*(len(frame)-1)/3) for i in range(4)})
+        labels = "".join(f"<span>{frame.label.iloc[i]}</span>" for i in ticks)
+        push_text = f" · {n_pushes} push" if n_pushes else ""
+        st.markdown(
+            f"<div class='recent-chart-header'><strong>{len(frame)} games</strong><span>{frame.value.mean():.1f} avg PTS</span></div>"
+            f"<div class='v10legend'><span style='color:var(--accent)'>{n_hits} hit</span><span style='color:var(--orange)'>{n_misses} missed</span>{push_text}"
+            f"<span>━ {side} {line:g}</span><span style='color:var(--ice)'>┄ Projection {projection:.1f}</span></div>"
+            f"<div class='v10scroll'><div class='v10plot' style='min-width:{len(frame)*28}px'>{''.join(bars)}<i class='rule posted' style='bottom:{100*line/ceiling:.2f}%'></i>"
+            f"<i class='rule' style='bottom:{100*projection/ceiling:.2f}%'></i><div class='v10dates'>{labels}</div>"
+            f"<div class='readout latest'><span>{text}</span></div></div></div>", unsafe_allow_html=True)
+        return
     push_legend = f"<span><i class='push'></i>{n_pushes} push{'es' if n_pushes != 1 else ''}</span>" if n_pushes else ""
     st.markdown(
         f"<div class='recent-chart-header'><strong>Last {len(frame)} game{'s' if len(frame) != 1 else ''}</strong>"
@@ -4894,11 +4998,26 @@ def render_v9_quote(item, result, index, expanded):
                 and leg.get("line") == result["line"] and leg.get("side") == result["side"]
                 and leg.get("line_type") == result["line_type"] for leg in st.session_state.get("parlay_legs", []))
     blocked = any("Availability:" in g or "workload unverified" in g for g in result["gates"])
+    numbers = ""
+    if result.get("sample") and result.get("hits") is not None:
+        hits, sample = result["hits"], result["sample"]
+        values = list(result["logs"].PTS.head(10))[::-1]
+        peak = max([1, *values])
+        spark = []
+        for value in values:
+            hit = value > item["line"] if item["side"] == "Over" else value < item["line"]
+            color = "var(--ice)" if value == item["line"] else "var(--accent)" if hit else "var(--orange)"
+            spark.append(f"<i title='{value:g} points' style='background:{color};height:{max(9,100*value/peak):.1f}%'></i>")
+        numbers = (f"<div class='v10numbers'><div><span>Model chance</span><b>{result['probability']:.1%}</b></div>"
+                   f"<div><span>Hit rate</span><b>{hits/sample:.0%} <small>{hits}/{sample}</small></b></div>"
+                   f"<div><span>Projection</span><b>{result['projection']:.1f}</b></div>"
+                   f"<div><span>Last {len(values)}</span><div class='v10spark'>{''.join(spark)}</div></div></div>")
+    payout_class = "reduced" if "reduced" in payout.lower() else "standard"
     with st.container(key=f"v9quote_{token}"):
         st.markdown(f"<div class='v9line {tone}'><div class='research-row-avatar'><span>{esc(initials)}</span>{image}</div>"
                     f"<div><strong>{esc(item['player'])}</strong><small>{esc(item['context'])}</small>"
-                    f"<b>{esc(item['side'])} {item['line']:g} PTS</b> <small>{esc(payout)}</small></div>"
-                    f"<div class='v9rating'><strong>{int(round(item['score']))}</strong><small>{esc(item['action'])}</small></div></div>",
+                    f"<b>{esc(item['side'])} {item['line']:g} PTS</b> <small class='v10payout {payout_class}'>{esc(payout)}</small></div>"
+                    f"<div class='v9rating'><strong>{int(round(item['score']))}</strong><small>{esc(item['action'])}</small></div></div>{numbers}",
                     unsafe_allow_html=True)
         if result.get("decision_intel"):
             st.caption(nbap_risk_summary(result))
@@ -4907,9 +5026,6 @@ def render_v9_quote(item, result, index, expanded):
             st.caption(f"{info['lineup']} · {info['cue']}")
         if item["health_label"]:
             st.caption(item["health_label"])
-        if result.get("sample") and result.get("hits") is not None:
-            hits, sample = result["hits"], result["sample"]
-            st.caption(f"Hit rate: {hits}/{sample} ({hits/sample:.0%}) · Model chance: {result['probability']:.1%}")
         if result.get("line_review") == "Standard · value candidate":
             st.caption("Value candidate · WATCH until entry checks clear")
         if (result.get("market_v28") or {}).get("chance") is not None:
@@ -5075,6 +5191,7 @@ def render_entry_decision(
         f"<div class='unified-decision-score'>"
         f"<div class='unified-decision-label'>{score_label}</div>"
         f"<div class='unified-decision-number'>{score}<small> / 100</small></div>"
+        f"<div class='v10meter'><i style='width:{score}%'></i></div>"
         f"</div>"
         f"<div class='unified-decision-call'>"
         f"<div class='unified-decision-action'>{_html.escape(action)}</div>"
@@ -11094,7 +11211,7 @@ def nbap_render_history(result, key):
     render_recent_performance(
         logs.PTS, result["line"], result["side"], logs.date, key=f"{key}_trend",
         opponents=[opponent(r) for r in logs.itertuples()], minutes=logs.MIN,
-        stat_label="Points", date_timezone="America/New_York", window=limit)
+        stat_label="Points", date_timezone="America/New_York", window=limit, projection=result["projection"])
     def table(rows):
         st.dataframe(pd.DataFrame([{"Date":r.date.tz_convert("America/New_York").strftime("%b %d, %y"),
             "Team":NBAP_TEAM_LABELS.get(str(r.team_id), "Unknown"), "Opp":opponent(r),
@@ -11138,8 +11255,8 @@ def nbap_render_result(result, key):
         st.caption(f"Before cap: {result['base_score']}/100 · WATCH capped at {result['score']}. "
                    + "; ".join(result["entry_blockers"] or result["gates"]))
     rows = lambda values: "".join(f"<p>{html.escape(value)}</p>" for value in values)
-    st.markdown(f"<div class='nba-brief-facts'><div><span>Projection</span><strong>{result['projection']:.1f}</strong></div><div><span>Hit chance</span><strong>{result['probability']:.0%}</strong></div><div><span>Evidence</span><strong>{result['confidence']}/100</strong></div></div>", unsafe_allow_html=True)
-    st.caption(f"{result['projected_minutes']:.1f} projected minutes · {brief['cushion']:+.1f} pts cushion · {result['hits']}/{result['sample']} recent hits")
+    st.markdown(f"<div class='nba-brief-facts'><div><span>Projection</span><strong>{result['projection']:.1f}</strong></div><div><span>Model chance</span><strong>{result['probability']:.1%}</strong></div><div><span>Cushion</span><strong>{brief['cushion']:+.1f}</strong></div></div>", unsafe_allow_html=True)
+    st.caption(f"Hit rate {result['hits']/result['sample']:.0%} ({result['hits']}/{result['sample']}) · Evidence {result['confidence']}/100 · {result['projected_minutes']:.1f} projected minutes")
     if result.get("decision_intel"):
         info = result["decision_intel"]
         st.markdown(f"**{nbap_risk_summary(result)}**")
@@ -11302,15 +11419,19 @@ def render_nbap_analyzer():
     nba_id = str(player.get("nba_crosswalk") or "")
     portrait = (f"https://cdn.nba.com/headshots/nba/latest/260x190/{nba_id}.png"
                 if nba_id.isascii() and nba_id.isdigit() else player.get("image", ""))
-    render_player_identity(player["name"], f"{player.get('team', 'NBA')} · Full-game points", portrait)
+    games = [g for g in directory["games"] if g["team_id"] == player["team_id"] and pd.Timestamp(g["kickoff"]) > pd.Timestamp.now(tz="UTC")]
+    games_by_id = {g["game_id"]: g for g in games}
+    matchup = games_by_id.get(st.session_state.get("nbap_game")) or next(iter(games), None)
+    context = f"{player.get('team', 'NBA')} · Full-game points"
+    if matchup and matchup.get("opponent"):
+        context += f" · {'@' if matchup.get('venue') == 'away' else 'vs'} {matchup['opponent']}"
+    render_player_identity(player["name"], context, portrait)
     if "nbap_line" not in st.session_state:
         st.session_state.nbap_line = 24.5
     with st.container(key="nbap_market_controls"):
         a, b = st.columns(2)
         line = a.number_input("Points line", value=None, min_value=0.0, max_value=100.0, step=.5, key="nbap_line")
         side = b.selectbox("Direction", ["Over", "Under"], key="nbap_side")
-    games = [g for g in directory["games"] if g["team_id"] == player["team_id"] and pd.Timestamp(g["kickoff"]) > pd.Timestamp.now(tz="UTC")]
-    games_by_id = {g["game_id"]: g for g in games}
     ids = list(games_by_id)
     if st.session_state.get("nbap_game") not in ids:
         st.session_state.nbap_game = ids[0] if ids else None
@@ -11661,14 +11782,16 @@ def render_nbap_scanner():
     show_status(f"Last scan: {scan_stamp}" if scan_stamp else "Scan complete", "complete")
     if scan["filters"] != filters:
         st.info("Filters changed. Run a fresh scan to apply them.")
-    tier = st.session_state.get("nbap_filter_tier") or "All"
-    options = ["All", "PLAY", "WATCH", "PAYOUT CHECK"]
-    for idx, (col, option) in enumerate(zip(st.columns([.7,.85,1,1.6]), options)):
-        col.button(option.title(), key=f"v9tier_{idx}", type="primary" if tier == option else "secondary",
-                   use_container_width=True, on_click=st.session_state.update, args=({"nbap_filter_tier":option},))
-    sort_col, payout_col = st.columns([1.3, 1])
-    order = sort_col.selectbox("Sort results", ["Score: high to low", "Market difference", "Standard first", "Estimated return", "Smart ranking", "Entry-ready first", "Model chance", "Projected edge"], key="nbap_scan_sort")
-    payout = payout_col.selectbox("Payout", ["All", "Standard", "Reduced", "Standard Opportunities"], key="nbap_filter_payout")
+    from contextlib import nullcontext
+    with st.container(key="v10_filters") if hasattr(st, "container") else nullcontext():
+        tier = st.session_state.get("nbap_filter_tier") or "All"
+        options = ["All", "PLAY", "WATCH", "PAYOUT CHECK"]
+        for idx, (col, option) in enumerate(zip(st.columns([.7,.85,1,1.6]), options)):
+            col.button(option.title(), key=f"v9tier_{idx}", type="primary" if tier == option else "secondary",
+                       use_container_width=True, on_click=st.session_state.update, args=({"nbap_filter_tier":option},))
+        sort_col, payout_col = st.columns([1.3, 1])
+        order = sort_col.selectbox("Sort results", ["Score: high to low", "Market difference", "Standard first", "Estimated return", "Smart ranking", "Entry-ready first", "Model chance", "Projected edge"], key="nbap_scan_sort")
+        payout = payout_col.selectbox("Payout", ["All", "Standard", "Reduced", "Standard Opportunities"], key="nbap_filter_payout")
     if payout == "Standard Opportunities":
         st.caption("Verified standard PLAY or WATCH · no entry blockers · PropIQ at least 5 pp above reference. Estimates are not payout odds. Choose All to restore the full board.")
     elif payout == "Reduced" and not scan["filters"][1]:
@@ -12793,7 +12916,7 @@ def render_workspace_shell():
                         f"<strong>{titles.get(view, 'Daily desk')}</strong></div>", unsafe_allow_html=True)
         with tools:
             with st.popover("", icon=":material/settings:", help="Settings and help"):
-                st.subheader("PropIQ v9.2 · Settings")
+                st.subheader("PropIQ v10 · Settings")
                 st.button("Refresh cached data", key="workspace_refresh_cache", icon=":material/refresh:", on_click=st.cache_data.clear, use_container_width=True)
                 st.button("MLB workspace · Offseason", key="settings_mlb", icon=":material/sports_baseball:", on_click=navigate_to_sport, args=("mlb", "workspace-top"), use_container_width=True)
                 with st.expander("Score guide"):
