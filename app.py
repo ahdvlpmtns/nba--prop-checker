@@ -4546,7 +4546,7 @@ button:focus-visible,summary:focus-visible {outline:2px solid var(--accent)!impo
   .st-key-brand_home button p {font-size:21px!important}
 }
 /* v9: navigation, quote actions and forecast hierarchy */
-.st-key-brand_home button p:after {content:"v9";font:600 11px var(--font-mono);vertical-align:super;margin-left:5px;color:var(--accent)}
+.st-key-brand_home button p:after {content:"v9.1";font:600 11px var(--font-mono);vertical-align:super;margin-left:5px;color:var(--accent)}
 .st-key-workspace_header {border-bottom:1px solid var(--border);margin-bottom:4px}
 .st-key-workspace_navigation {background:#181d22f7!important}
 .st-key-workspace_navigation button {position:relative;transition:color .16s, background .16s}
@@ -4900,6 +4900,8 @@ def render_v9_quote(item, result, index, expanded):
                     f"<b>{esc(item['side'])} {item['line']:g} PTS</b> <small>{esc(payout)}</small></div>"
                     f"<div class='v9rating'><strong>{int(round(item['score']))}</strong><small>{esc(item['action'])}</small></div></div>",
                     unsafe_allow_html=True)
+        if result.get("decision_intel"):
+            st.caption(nbap_risk_summary(result))
         if item["health_label"]:
             st.caption(item["health_label"])
         detail, save, analyze = st.columns([1.25,1,1.25])
@@ -9732,6 +9734,8 @@ def nbap_model(snapshot, market, line, side, line_type="Manual line - verify mar
     if include_sensitivity:
         result["latest_game_sensitivity"] = nbap_latest_game_sensitivity(result, prepared)
         result["uncertainty_audit"] = nbap_uncertainty_audit(result, prepared)
+        result["stress_rows"] = nbap_stress_rows(result)
+        result["decision_intel"] = nbap_decision_intel(result, inputs["shot_adjustments"])
     return result
 
 
@@ -9746,6 +9750,11 @@ def nbap_debug(result):
              f"Same quote: v2.5.1 {result['v251_chance']:.2%} vs v2.6 {result['probability']:.2%} (before push conditioning)",
              "", "EXECUTED SIGNALS", "Signal | Value | Effect"]
     lines += [f"{r['signal']} | {r['value']} | {r['effect']}" for r in result["trace"]]
+    if result.get("decision_intel"):
+        intel = result["decision_intel"]
+        lines += ["", "V9.1 STRESS CHECK (diagnostic only)", nbap_risk_summary(result),
+                  f"{intel['scenario']} | drop {100*intel['drop']:.1f} pp",
+                  "Risk checks: " + ("; ".join(intel["risks"]) or "None triggered")]
     lines += ["", "EVIDENCE QUALITY (coverage, independent of the line)"] + [f"{k}: {v:.1f}" for k, v in result["confidence_parts"].items()]
     lines += [f"Coverage subtotal: {sum(result['confidence_parts'].values()):.1f}",
               f"Source-warning deduction: -{result.get('evidence_warning_penalty', 0)} (2 per source warning, capped at 8; heuristic)"]
@@ -10135,6 +10144,7 @@ def nbap_prediction_result(result):
             "nba_baseline_v23":result.get("baseline_v23"),
             "nba_baseline_v24":result.get("baseline_v24"),
             "nba_baseline_v251":result.get("baseline_v251"),
+            "nba_decision_v91":result.get("decision_intel"),
             "nba_minutes_sensitivity":result.get("minutes_sensitivity"),
             "nba_uncertainty_audit":result.get("uncertainty_audit"), "nba_source_audit":result["snapshot"].get("source_audit", {}),
             "evidence_warning_penalty":result.get("evidence_warning_penalty"),
@@ -10558,10 +10568,14 @@ def nbap_move_text(move):
 def nbap_stress_rows(result):
     """Vary one assumption at a time and reprice the original side, including push mass."""
     mean, minutes = result["projection"], result["projected_minutes"]
+    health = result.get("health_context") or {}
+    limit = health.get("reported_minutes_limit") or (minutes if health.get("restriction") else 48)
+    higher = max(minutes, min(minutes+3, limit, 48))
     rows = []
     for label, mins, rate in (("Current model", minutes, 1), ("3 fewer minutes", max(0.,minutes-3), 1),
                               ("Scoring rate −10%", minutes, .9), ("Scoring rate +10%", minutes, 1.1),
-                              ("3 fewer min & −10%", max(0.,minutes-3), .9)):
+                              ("3 fewer min & −10%", max(0.,minutes-3), .9),
+                              (f"{higher-minutes:+.1f} min & +10%", higher, 1.1)):
         points = mean * rate * (mins/minutes if minutes else 1.)
         if not rows:
             chance, push = result["probability"], result["push"]
@@ -10570,6 +10584,38 @@ def nbap_stress_rows(result):
             chance, push = law[result["side"].lower()], law["push"]
         rows.append(dict(label=label, projection=points, chance=chance, push=push))
     return rows
+
+
+def nbap_decision_intel(result, adjustments):
+    """Descriptive stress checks, independent of the forecast and entry gates."""
+    worst = min(result["stress_rows"], key=lambda row: row["chance"])
+    low = float(worst["chance"])
+    drop = float(result["probability"] - low)
+    label = ("Fragile" if low < .50 or drop >= .20 else
+             "Resilient" if low >= .65 and drop <= .12 else "Moderate")
+    health = result["health_context"]
+    risks = []
+    if "reduced" in result["line_type"].lower() and result["historical_avg"] - result["line"] >= max(4, result["sigma"]):
+        risks.append("Low alternate line: check payout")
+    if any(name == "Shooting regression" and rate < 0 for name, _, rate in adjustments):
+        risks.append("Recent hot shooting")
+    if result["current_games"] < 5 or result["effective_sample"] < 6:
+        risks.append("Limited sample")
+    if health.get("restriction") or health.get("return_watch") or result["logs"]["MIN"].head(5).std() >= 6:
+        risks.append("Minutes uncertain")
+    if abs(result["raw"] - result["probability"]) >= .20:
+        risks.append("History and forecast differ by 20+ points")
+    return dict(label=label, low=low, drop=drop, scenario=worst["label"], risks=risks,
+                confirmed=result["participation_label"].startswith("Confirmed available"))
+
+
+def nbap_risk_summary(result):
+    info = result["decision_intel"]
+    count = len(info["risks"])
+    note = f" · {count} caution{'s' if count != 1 else ''}" if count else ""
+    if result.get("line_benefit"):
+        note += f" · {abs(result['line_benefit']):g} pts " + ("easier" if result["line_benefit"] > 0 else "harder")
+    return f"{info['label']} · {info['low']:.1%} lowest tested{note}"
 
 
 def nbap_render_value(result, key):
@@ -10700,6 +10746,11 @@ def nbap_render_result(result, key):
     rows = lambda values: "".join(f"<p>{html.escape(value)}</p>" for value in values)
     st.markdown(f"<div class='nba-brief-facts'><div><span>Projection</span><strong>{result['projection']:.1f}</strong></div><div><span>Hit chance</span><strong>{result['probability']:.0%}</strong></div><div><span>Evidence</span><strong>{result['confidence']}/100</strong></div></div>", unsafe_allow_html=True)
     st.caption(f"{result['projected_minutes']:.1f} projected minutes · {brief['cushion']:+.1f} pts cushion · {result['hits']}/{result['sample']} recent hits")
+    if result.get("decision_intel"):
+        info = result["decision_intel"]
+        st.markdown(f"**{nbap_risk_summary(result)}**")
+        st.caption(f"{info['scenario']} · {info['drop']*100:.1f} percentage points below model · "
+                   + (" · ".join(info["risks"]) or "No additional cautions"))
     st.markdown(nbap_health_html(result), unsafe_allow_html=True)
     render_recent_performance(
         result["logs"].PTS, result["line"], result["side"], result["logs"].date, key=f"{key}_trend",
@@ -10713,7 +10764,8 @@ def nbap_render_result(result, key):
     if result.get("absence_note"):
         st.caption(result["absence_note"])
     with st.expander("Projection stress test"):
-        scenarios = nbap_stress_rows(result)
+        scenarios = result.get("stress_rows") or nbap_stress_rows(result)
+        st.caption("Resilient: lowest chance at least 65% and drop at most 12 points. Fragile: below 50% or drop of 20+ points. Otherwise Moderate. Diagnostic only.")
         st.caption(f"Points {result['side']} {result['line']:g} · Same line and scoring model. These scenarios do not change the verdict.")
         for row in scenarios:
             push = f" · Push {row['push']:.1%}" if row["push"] else ""
@@ -11002,6 +11054,27 @@ def nbap_scan(props, directory, direction, reduced, prepare=None, progress=None)
             "captured": len(props), "matched": len(matched), "generated": pd.Timestamp.now(tz="UTC").isoformat()}
 
 
+def nbap_rank_context(results, ledger, now):
+    moves = nbap_line_moves(ledger, now)
+    groups = {}
+    copies = [dict(row, line_benefit=0) for row in results]
+    for row in copies:
+        if not row.get("line_verified") or not row["line_type"].lower().startswith("standard"):
+            continue
+        snap = row["snapshot"]
+        key = (str(snap["player"]["espn_id"]), str(snap["game"]["game_id"]), row["side"], "Standard")
+        groups.setdefault(key, []).append(row)
+    for key, quotes in groups.items():
+        move = moves.get(key)
+        if not move or len(quotes) != 1 or len(move["start"]) != 1:
+            continue
+        row = quotes[0]
+        if move["first"] < pd.Timestamp(row["snapshot_at"]) <= now:
+            delta = row["line"] - move["start"][0]
+            row["line_benefit"] = -delta if row["side"] == "Over" else delta
+    return copies
+
+
 def nbap_sort_candidates(results, order="Score: high to low"):
     """Sort presentation only; retain every exact quote and its original gates."""
     import math
@@ -11015,6 +11088,14 @@ def nbap_sort_candidates(results, order="Score: high to low"):
 
     def sort_key(row):
         eligibility = 0
+        if order == "Smart ranking":
+            info = row.get("decision_intel") or {}
+            tier = {"PLAY":0, "WATCH":1, "PAYOUT CHECK":1}.get(row.get("action"), 2)
+            strength = {"Resilient":0, "Moderate":1, "Fragile":2}.get(info.get("label"), 3)
+            standard = row.get("line_verified") and str(row.get("line_type")).lower().startswith("standard")
+            return (tier, strength, not info.get("confirmed"), not standard,
+                    len(info.get("risks", [])), -numeric(row,"confidence"),
+                    -row.get("line_benefit",0), -numeric(row,"score"), -numeric(row,"probability"))
         if order == "Entry-ready first":
             label = scanner_decision_dimensions(row)["entry_eligibility"]
             eligibility = {"ELIGIBLE":0, "AWAITING PAYOUT":1, "BLOCKED":2}.get(label, 3)
@@ -11138,13 +11219,17 @@ def render_nbap_scanner():
         col.button(option.title(), key=f"v9tier_{idx}", type="primary" if tier == option else "secondary",
                    use_container_width=True, on_click=st.session_state.update, args=({"nbap_filter_tier":option},))
     sort_col, payout_col = st.columns([1.3, 1])
-    order = sort_col.selectbox("Sort results", ["Score: high to low", "Entry-ready first", "Model chance", "Projected edge"], key="nbap_scan_sort")
+    order = sort_col.selectbox("Sort results", ["Score: high to low", "Smart ranking", "Entry-ready first", "Model chance", "Projected edge"], key="nbap_scan_sort")
     payout = payout_col.selectbox("Payout", ["All", "Standard", "Reduced"], key="nbap_filter_payout")
     with st.expander("Scan coverage"):
         show_pass = st.checkbox("Show passes for audit", key="nbap_show_pass")
         st.caption(f"{scan['captured']} quotes · {scan['matched']} verified quote matches · {len(scan['results'])} side evaluations")
-    ranked = nbap_sort_candidates(scan["results"], order)
     now = pd.Timestamp.now(tz="UTC")
+    candidates = scan["results"]
+    if order == "Smart ranking":
+        st.caption("PLAY first, then stress resilience, confirmed availability, standard payout, fewer cautions and evidence. Verified standard line movement breaks ties before score.")
+        candidates = nbap_rank_context(candidates, st.session_state.get("model_predictions", []), now)
+    ranked = nbap_sort_candidates(candidates, order)
     active = [r for r in ranked if pd.Timestamp(r["snapshot"]["game"]["kickoff"]) > now and (show_pass or r["action"] != "PASS")]
     visible = [r for r in active if (tier == "All" or r["action"] == tier)
                and (payout == "All" or payout.lower() in str(r.get("line_type","")).lower())]
@@ -12246,7 +12331,7 @@ def render_workspace_shell():
                         f"<strong>{titles.get(view, 'Daily desk')}</strong></div>", unsafe_allow_html=True)
         with tools:
             with st.popover("", icon=":material/settings:", help="Settings and help"):
-                st.subheader("PropIQ v9 · Settings")
+                st.subheader("PropIQ v9.1 · Settings")
                 st.button("Refresh cached data", key="workspace_refresh_cache", icon=":material/refresh:", on_click=st.cache_data.clear, use_container_width=True)
                 st.button("MLB workspace · Offseason", key="settings_mlb", icon=":material/sports_baseball:", on_click=navigate_to_sport, args=("mlb", "workspace-top"), use_container_width=True)
                 with st.expander("Score guide"):
@@ -12699,7 +12784,7 @@ def build_model_prediction_rows(results: list, scan_id: str,
             "sample_credit", "latest_game_weight", "latest_game_sensitivity",
             "nba_replay_input",
             "nba_uncertainty_audit", "nba_source_audit", "evidence_warning_penalty",
-            "nba_health_context", "nba_availability_report", "nba_minutes_sensitivity", "nba_absence_shadow_v1", "nba_workload_mix_v1", "nba_baseline_v23", "nba_baseline_v24", "nba_baseline_v251",
+            "nba_health_context", "nba_availability_report", "nba_minutes_sensitivity", "nba_absence_shadow_v1", "nba_workload_mix_v1", "nba_baseline_v23", "nba_baseline_v24", "nba_baseline_v251", "nba_decision_v91",
             "entry_blockers",
             "nfl_game_snapshot", "nfl_game_price",
             "nba_game_snapshot", "nba_game_price",
@@ -14049,6 +14134,7 @@ def _learning_nba_validation(predictions: list, version: str, source: str = "All
                      "baseline_v23":signals.get("nba_baseline_v23"),
                      "baseline_v24":signals.get("nba_baseline_v24"),
                      "baseline_v251":signals.get("nba_baseline_v251"),
+                     "robustness":(signals.get("nba_decision_v91") or {}).get("label"),
                      "prob":prob, "actual":outcome, "brier":(prob - outcome) ** 2,
                      "status":status, "line_type":line_type, "source":str(selected.get("source") or "Unknown"),
                      "return_context":str(health.get("return_label") or "Return context unavailable"),
@@ -14079,6 +14165,10 @@ def _learning_nba_validation_report(audit: dict) -> tuple:
     rows = audit["rows"]
     overall = _learning_nba_validation_summary(rows, "All source-verified outcomes")
     table = [overall] if overall else []
+    for label in ("Resilient", "Moderate", "Fragile"):
+        subset = [r for r in rows if r.get("robustness") == label]
+        if subset:
+            table.append(_learning_nba_validation_summary(subset, f"Robustness: {label}"))
     paired = [r for r in rows if type(r.get("baseline_v251")) in (int,float) and 0 <= r["baseline_v251"] <= 1]
     if paired:
         previous = [dict(r,prob=r["baseline_v251"],brier=(r["baseline_v251"]-r["actual"])**2) for r in paired]
