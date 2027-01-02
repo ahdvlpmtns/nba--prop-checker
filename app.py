@@ -4546,7 +4546,7 @@ button:focus-visible,summary:focus-visible {outline:2px solid var(--accent)!impo
   .st-key-brand_home button p {font-size:21px!important}
 }
 /* v9: navigation, quote actions and forecast hierarchy */
-.st-key-brand_home button p:after {content:"v9.1";font:600 11px var(--font-mono);vertical-align:super;margin-left:5px;color:var(--accent)}
+.st-key-brand_home button p:after {content:"v9.2";font:600 11px var(--font-mono);vertical-align:super;margin-left:5px;color:var(--accent)}
 .st-key-workspace_header {border-bottom:1px solid var(--border);margin-bottom:4px}
 .st-key-workspace_navigation {background:#181d22f7!important}
 .st-key-workspace_navigation button {position:relative;transition:color .16s, background .16s}
@@ -4698,7 +4698,7 @@ def scanner_candidate_heading(player, market, side, line, score, action, context
 
 
 def render_recent_performance(values, line, side, dates=None, key=None,
-                              opponents=None, minutes=None, stat_label="", date_timezone=None):
+                              opponents=None, minutes=None, stat_label="", date_timezone=None, window=10):
     """Historical context only; this chart does not feed any model calculation."""
     from html import escape
     import math
@@ -4706,23 +4706,23 @@ def render_recent_performance(values, line, side, dates=None, key=None,
     line = float(line)
     if not math.isfinite(line) or side not in ("Over", "Under"):
         return
-    values = pd.to_numeric(pd.Series(values, dtype=object).reset_index(drop=True), errors="coerce").head(10)
+    values = pd.to_numeric(pd.Series(values, dtype=object).reset_index(drop=True), errors="coerce").head(window)
     frame = pd.DataFrame({"value": values})
     frame["label"] = [f"Game {len(values) - i}" for i in range(len(values))]
     frame["date"] = frame["label"]
     if dates is not None:
-        parsed = pd.to_datetime(pd.Series(dates, dtype=object).reset_index(drop=True).head(10), utc=True, errors="coerce")
+        parsed = pd.to_datetime(pd.Series(dates, dtype=object).reset_index(drop=True).head(window), utc=True, errors="coerce")
         if date_timezone:
             parsed = parsed.dt.tz_convert(date_timezone)
         frame["label"] = parsed.dt.strftime("%b %d").reindex(frame.index).fillna(frame["label"])
         frame["date"] = parsed.dt.strftime("%b %d, %Y").reindex(frame.index).fillna(frame["date"])
     frame["opponent"] = "Opponent unavailable"
     if opponents is not None:
-        labels = pd.Series(opponents, dtype=object).reset_index(drop=True).head(10).reindex(frame.index)
+        labels = pd.Series(opponents, dtype=object).reset_index(drop=True).head(window).reindex(frame.index)
         frame["opponent"] = labels.map(lambda v: escape(str(v)) if pd.notna(v) and str(v).strip() else "Opponent unavailable")
     frame["minutes"] = "Minutes unavailable"
     if minutes is not None:
-        mins = pd.to_numeric(pd.Series(minutes, dtype=object).reset_index(drop=True).head(10), errors="coerce").reindex(frame.index)
+        mins = pd.to_numeric(pd.Series(minutes, dtype=object).reset_index(drop=True).head(window), errors="coerce").reindex(frame.index)
         frame["minutes"] = mins.map(lambda v: f"{v:g} min" if pd.notna(v) and math.isfinite(v) and v >= 0 else "Minutes unavailable")
     # Keep metadata on its original row when an unavailable performance is omitted.
     frame = frame.loc[frame.value.map(lambda v: pd.notna(v) and math.isfinite(v))].iloc[::-1].copy()
@@ -4752,9 +4752,9 @@ def render_recent_performance(values, line, side, dates=None, key=None,
     hover += (" · %{customdata[2]}" if minutes is not None else "")
     hover += f"<br>%{{customdata[3]}} · {side} {line:g}<extra></extra>"
     chart.add_trace(go.Scatter(
-        x=positions, y=frame.value, mode="markers+text", text=[f"{v:g}" for v in frame.value],
+        x=positions, y=frame.value, mode="markers+text" if len(frame) <= 12 else "markers", text=[f"{v:g}" for v in frame.value],
         textposition="top center", textfont=dict(size=12, color="#d8e0e9"), cliponaxis=False,
-        marker=dict(size=11, color=colors, symbol=["diamond" if p else "circle" for p in pushes],
+        marker=dict(size=min(11, max(4, 220 / len(frame))), color=colors, symbol=["diamond" if p else "circle" for p in pushes],
                     line=dict(width=2, color="#14181f")),
         customdata=frame[["date", "opponent", "minutes", "outcome"]].values.tolist(), hovertemplate=hover))
     chart.add_hline(y=line, line_dash="dash", line_width=1, line_color="#b0becd")
@@ -4762,7 +4762,7 @@ def render_recent_performance(values, line, side, dates=None, key=None,
                          showarrow=False, xanchor="right", yanchor="bottom", font=dict(size=12, color="#d8e0e9"))
     low, high = min(0, float(frame.value.min()), line), max(0, float(frame.value.max()), line)
     span = max(high - low, 1)
-    ticks = sorted(set([*positions[::3], positions[-1]]))
+    ticks = sorted({round(i * (len(frame)-1) / 3) for i in range(4)})
     chart.update_layout(
         height=250, margin=dict(l=8, r=12, t=28, b=20),
         paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
@@ -4904,6 +4904,9 @@ def render_v9_quote(item, result, index, expanded):
             st.caption(nbap_risk_summary(result))
         if item["health_label"]:
             st.caption(item["health_label"])
+        if result.get("sample") and result.get("hits") is not None:
+            hits, sample = result["hits"], result["sample"]
+            st.caption(f"Hit rate: {hits}/{sample} ({hits/sample:.0%}) · Model chance: {result['probability']:.1%}")
         detail, save, analyze = st.columns([1.25,1,1.25])
         detail.button("Close" if expanded else "Details", icon=":material/expand_less:" if expanded else ":material/expand_more:",
                       key=f"v9detail_{token}", on_click=select_research_candidate, args=("nba",item["id"]),use_container_width=True)
@@ -9755,6 +9758,12 @@ def nbap_debug(result):
         lines += ["", "V9.1 STRESS CHECK (diagnostic only)", nbap_risk_summary(result),
                   f"{intel['scenario']} | drop {100*intel['drop']:.1f} pp",
                   "Risk checks: " + ("; ".join(intel["risks"]) or "None triggered")]
+    comps = nbap_similar_games(result)
+    lines += ["", "V9.2 HISTORICAL CONTEXT (display only)",
+              f"Points P10 / P90: {nbap_model_interval(result)}",
+              "Same team, within 4 projected minutes; same opponent then venue, minutes and recency",
+              nbap_comparison_text(result, comps),
+              "Selected events: " + (", ".join(str(row.event_id) for row in comps) or "None")]
     lines += ["", "EVIDENCE QUALITY (coverage, independent of the line)"] + [f"{k}: {v:.1f}" for k, v in result["confidence_parts"].items()]
     lines += [f"Coverage subtotal: {sum(result['confidence_parts'].values()):.1f}",
               f"Source-warning deduction: -{result.get('evidence_warning_penalty', 0)} (2 per source warning, capped at 8; heuristic)"]
@@ -10116,7 +10125,7 @@ def nbap_decision_brief(result):
         risks.append("Model probabilities are not yet prospectively calibrated.")
     low, high = nbap_model_interval(result)
     return {**dimensions, "supports": supports[:2], "risks": risks[:2], "cushion": cushion,
-            "interval": f"{low if low is not None else '>100'} - {high if high is not None else '>100'}",
+            "bounds": (low, high), "interval": f"{low if low is not None else '>100'} - {high if high is not None else '>100'}",
             "quote_status": "Exact quote verified at snapshot" if result["line_verified"] else "Exact quote unverified"}
 
 
@@ -10710,6 +10719,85 @@ def nbap_render_value(result, key):
         st.caption("Scenario estimates only. The model is not yet calibrated; payout labels alone do not establish value.")
 
 
+def nbap_similar_games(result):
+    """Rank pregame appearances without using scoring outcomes or the prop line."""
+    game = result["snapshot"]["game"]
+    minutes = result["projected_minutes"]
+    candidates = [r for r in result["logs"].itertuples()
+                  if str(r.team_id) == str(game["team_id"]) and abs(r.MIN - minutes) <= 4]
+    # Input is newest first, so ties favor the more recent appearance.
+    return sorted(candidates, key=lambda r: (
+        str(r.opponent_id) != str(game.get("opponent_id")),
+        r.venue != game.get("venue"), abs(r.MIN - minutes)))[:10]
+
+
+def nbap_comparison_text(result, comps):
+    if not comps:
+        return "No same-team games within four projected minutes."
+    line = result["line"]
+    hits = sum(r.PTS > line if result["side"] == "Over" else r.PTS < line for r in comps)
+    pushes = sum(r.PTS == line for r in comps)
+    opp = result["snapshot"]["game"].get("opponent_id")
+    same = sum(str(r.opponent_id) == str(opp) for r in comps)
+    return (f"{hits} hit · {len(comps)-hits-pushes} missed · {pushes} pushed · "
+            f"{sum(r.PTS for r in comps)/len(comps):.1f} avg pts · {same} vs this opponent")
+
+
+def nbap_points_range(result, brief):
+    low, high = brief["bounds"]
+    if low is None or high is None:
+        st.caption("Points range exceeds the chart scale.")
+        return
+    mean, line = result["projection"], result["line"]
+    start = max(0, min(low, line, mean)-2)
+    scale = 100 / (max(high, line, mean)+2-start)
+    def pos(value):
+        return (value-start)*scale
+    st.markdown(f"""
+<div style="padding:10px 0 14px;font-size:14px">
+<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><b>80% model range</b><b>{low}–{high} pts</b></div>
+<div style="position:relative;margin:18px 6px;height:8px;border-radius:4px;background:#364554">
+<span style="position:absolute;left:{pos(low):.3f}%;width:{(high-low)*scale:.3f}%;height:8px;border-radius:4px;background:#598ac6"></span>
+<span style="position:absolute;left:{pos(mean):.3f}%;top:-3px;margin-left:-7px;width:14px;height:14px;background:var(--accent);border-radius:50%"></span>
+<span style="position:absolute;left:{pos(line):.3f}%;top:-8px;border-left:2px solid #fff;height:24px"></span></div>
+<div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px"><span>│ Line {line:g}</span><span style="color:var(--accent)">● Projection {mean:.1f}</span></div></div>""", unsafe_allow_html=True)
+    st.caption("10th to 90th percentile of projected points. Coverage not yet validated.")
+
+
+def nbap_render_history(result, key):
+    game = result["snapshot"]["game"]
+    logs = result["logs"]
+    window = "L10"
+    if hasattr(st, "segmented_control"):
+        window = st.segmented_control("Game history", ["L5", "L10", "L15", "Season"],
+                                      default="L10", key=f"{key}_window") or "L10"
+    if window == "Season":
+        logs = result["snapshot"]["logs"]
+        end = min(pd.Timestamp(result["snapshot_at"]), pd.Timestamp(game["kickoff"]))
+        logs = logs.loc[(logs.season == game["season"]) & (logs.phase == 2) &
+                        (logs.date < end) & (logs.MIN > 0) & (logs.PTS >= 0)]
+        logs = logs.drop_duplicates("event_id").sort_values("date", ascending=False)
+        st.caption(f"This season · {len(logs)} loaded regular-season appearances across all teams")
+    if logs.empty:
+        st.caption("No appearances available for this window.")
+        return
+    limit = len(logs) if window == "Season" else int(window[1:])
+    def opponent(r):
+        return (("vs " if r.venue == "home" else "@ " if r.venue == "away" else "")
+                + NBAP_TEAM_LABELS.get(str(r.opponent_id), "Opponent unavailable"))
+    render_recent_performance(
+        logs.PTS, result["line"], result["side"], logs.date, key=f"{key}_trend",
+        opponents=[opponent(r) for r in logs.itertuples()], minutes=logs.MIN,
+        stat_label="Points", date_timezone="America/New_York", window=limit)
+    def table(rows):
+        st.dataframe(pd.DataFrame([{"Date":r.date.tz_convert("America/New_York").strftime("%b %d, %y"),
+            "Team":NBAP_TEAM_LABELS.get(str(r.team_id), "Unknown"), "Opp":opponent(r),
+            "PTS":r.PTS, "MIN":r.MIN, "FGA":r.FGA, "3PA":r.FG3A, "FTA":r.FTA}
+            for r in rows]), use_container_width=True, hide_index=True)
+    with st.expander(f"Game logs · {window}"):
+        table(logs.head(limit).itertuples())
+
+
 def nbap_render_result(result, key):
     import html
     import json
@@ -10752,13 +10840,20 @@ def nbap_render_result(result, key):
         st.caption(f"{info['scenario']} · {info['drop']*100:.1f} percentage points below model · "
                    + (" · ".join(info["risks"]) or "No additional cautions"))
     st.markdown(nbap_health_html(result), unsafe_allow_html=True)
-    render_recent_performance(
-        result["logs"].PTS, result["line"], result["side"], result["logs"].date, key=f"{key}_trend",
-        opponents=[("vs " if r.venue == "home" else "@ " if r.venue == "away" else "")
-                   + NBAP_TEAM_LABELS.get(str(r.opponent_id), "Opponent unavailable") for r in result["logs"].itertuples()],
-        minutes=result["logs"].MIN, stat_label="Points", date_timezone="America/New_York")
+    nbap_points_range(result, brief)
+    history = st.fragment(nbap_render_history) if hasattr(st, "fragment") else nbap_render_history
+    history(result, key)
+    comps = nbap_similar_games(result)
+    st.markdown(f"**Similar workloads · {len(comps)} games**")
+    st.caption(nbap_comparison_text(result, comps))
+    if comps:
+        with st.expander("Compare similar games"):
+            st.caption("From model history, same team within ±4 projected minutes. Up to 10 games, prioritizing this opponent, venue, nearest minutes and then recency. Not matched on defensive strength or teammate availability. Descriptive only.")
+            st.dataframe(pd.DataFrame([{"Date":r.date.tz_convert("America/New_York").strftime("%b %d, %y"),
+                "Opponent":NBAP_TEAM_LABELS.get(str(r.opponent_id), "Unknown"), "Venue":r.venue,
+                "MIN":r.MIN, "PTS":r.PTS} for r in comps]), hide_index=True, use_container_width=True)
     st.markdown(f"<div class='nba-brief-columns'><details><summary>Supporting this direction</summary>{rows(brief['supports'])}</details><details open><summary>Risks &amp; checks</summary>{rows(brief['risks'])}</details></div>", unsafe_allow_html=True)
-    st.caption(f"80% model outcome range: {brief['interval']} points · Coverage not yet validated. Selected-side cushion: a positive number favors {result['side']}, not necessarily a profitable entry.")
+    st.caption(f"Selected-side cushion: a positive number favors {result['side']}, not necessarily a profitable entry.")
     st.caption(f"Minutes basis: {result['role_source']} · {result['current_games']} current-team regular appearances. Analysis snapshot: {hub_timestamp(result['snapshot_at'])}.")
     st.caption("NBA model calibration pending · Entry Score is a decision index, not a win probability.")
     if result.get("absence_note"):
@@ -10811,8 +10906,6 @@ def nbap_render_result(result, key):
             if row["signal"] in ("Shot profile matchup", "Shooting regression","Offensive role","Game script","Position defense"):
                 st.markdown(f"**{row['signal']}** · {row['effect']}")
                 st.caption(row["value"])
-    with st.expander("Game logs"):
-        st.dataframe(result["logs"][["date", "season", "team_id", "opponent_id", "MIN", "PTS", "FGA", "FG3A", "FTA"]], use_container_width=True, hide_index=True)
     with st.expander("Model debugger - copy report"):
         report = nbap_debug(result)
         st.code(report, language=None)
@@ -12331,7 +12424,7 @@ def render_workspace_shell():
                         f"<strong>{titles.get(view, 'Daily desk')}</strong></div>", unsafe_allow_html=True)
         with tools:
             with st.popover("", icon=":material/settings:", help="Settings and help"):
-                st.subheader("PropIQ v9.1 · Settings")
+                st.subheader("PropIQ v9.2 · Settings")
                 st.button("Refresh cached data", key="workspace_refresh_cache", icon=":material/refresh:", on_click=st.cache_data.clear, use_container_width=True)
                 st.button("MLB workspace · Offseason", key="settings_mlb", icon=":material/sports_baseball:", on_click=navigate_to_sport, args=("mlb", "workspace-top"), use_container_width=True)
                 with st.expander("Score guide"):
